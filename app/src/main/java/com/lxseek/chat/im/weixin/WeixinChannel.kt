@@ -666,6 +666,12 @@ class WeixinChannel(
             // WxRecv 下游诊断：确认进入 applyUpdates 的消息条数（getupdates 有返回但这里为 0 说明上游就断了）
             DebugLog.e("WxRecv", "applyUpdates enter msgs=${updates.msgs.size} bufUpdated=${updates.getUpdatesBuf.isNotEmpty()}")
             for (msg in updates.msgs) {
+                // 群聊边界（iLink 官方插件协议限制，勿误改）：
+                // 官方插件把入站 ChatType 固定为 "direct"，发送路径也没有群聊分支；
+                // msg 里即使出现 group_id / session_id，也仅用于「识别」消息来源，不代表
+                // 支持往群里发送。因此本循环内无法可靠区分「私聊」与「群消息」，
+                // 下方 ImConversation.isGroup 恒为 false——切勿据此实现群聊回复，
+                // 否则会把群消息错误地私聊回复给发言人。
                 // dsh-im skips message_type === 2 (outgoing messages sent by the bot itself).
                 val msgType = msg["message_type"]?.let { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
                 if (msgType == 2) { DebugLog.d("WeixinChannel", "applyUpdates: skipped - outgoing msg (type=2)"); DebugLog.e("WxRecv", "applyUpdates skip type=2"); continue }
