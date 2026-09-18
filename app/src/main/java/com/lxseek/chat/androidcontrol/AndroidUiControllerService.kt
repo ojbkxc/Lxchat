@@ -15,6 +15,7 @@ import android.os.HandlerThread
 
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -29,8 +30,13 @@ import java.util.concurrent.atomic.AtomicReference
  * service through the [instance] singleton; no service reference is held directly, so the
  * tool keeps working across the service's own lifecycle (bind/unbind by the user).
  *
+ * The node-reading layer follows the multi-window strategy used by Google's Artemis helper:
+ * enumerate all windows (dialog / IME / split-screen included) by Z-order, fall back to the
+ * active window root, then to focused-node backtracking; clip every node bounds to its window
+ * and scrollable ancestors so what the model sees is exactly what is touchable; and on API 33+
+ * prefetch descendants to cut Binder round trips.
+ *
  * Safety notes:
- *  - Only reads node content exposed by [canRetrieveWindowContent], never by screenshots.
  *  - Actions are limited to click / set-text / global back & home. Nothing here performs
  *    payments, opening links outside an explicit tool arg, or root.
  *  - The service is inert until the user explicitly enables it in system Accessibility settings.
@@ -73,48 +79,143 @@ class AndroidUiControllerService : AccessibilityService() {
         val y: Int,
         val width: Int,
         val height: Int,
+        // ---- 富语义属性（来自 Artemis）----
+        /** 输入框 placeholder；当 [showingHintText] 时 [text] 会被置空，hint 单独存放。 */
+        val hint: String? = null,
+        /** 表单校验错误文案（AccessibilityNodeInfo.error），登录/注册场景判定失败原因。 */
+        val errorText: String? = null,
+        /** Compose 语义的 expanded/collapsed 等状态描述（API 30+）。 */
+        val stateDescription: String? = null,
+        /** 语义标题节点（API 28+），用于长列表结构理解。 */
+        val isHeading: Boolean = false,
+        /** 分组容器标题（API 28+），如列表的 section 名。 */
+        val paneTitle: String? = null,
+        /** 悬停提示（API 28+）。 */
+        val tooltip: String? = null,
+        /** 空输入框正显示 hint（把 hint 当 text 上报的框架行为，需与真文本区分）。 */
+        val showingHintText: Boolean = false,
+        val password: Boolean = false,
+        val longClickable: Boolean = false,
+        val selected: Boolean = false,
+        /** 节点所属窗口 id（多窗口 dump 时用于区分弹窗/输入法）。 */
+        val windowId: Int = 0,
+        /** 窗口类型：application / input_method / system / accessibility_overlay 等。 */
+        val windowType: String? = null,
     )
 
-    /** Read-only snapshot of the active window's interactive node tree. */
+    /** 一次截图 + 同一时刻 UI 树的原子快照，坐标与位图像素严格对齐。 */
+    data class AtomicSnapshot(
+        val screenshotPath: String?,
+        val nodes: List<UiNodeSnapshot>,
+        val width: Int,
+        val height: Int,
+        val screenshotError: String? = null,
+    )
+
+    /** 一个窗口的 root 及其屏幕矩形（null 表示整个屏幕），dump 时按此裁剪。 */
+    private class RawRoot(
+        val node: AccessibilityNodeInfo,
+        val bounds: Rect?,
+        val windowId: Int,
+        val windowType: String?,
+    )
+
+    /**
+     * Read-only snapshot of all visible, interactive nodes across every active window
+     * (dialog / IME / popup / split-screen included), not just the active window.
+     * Nodes are clipped to the display ∩ window ∩ scrollable ancestors so a list row half
+     * under the toolbar keeps a center point the user can actually touch.
+     */
     fun dumpCurrentUi(maxNodes: Int = 160): List<UiNodeSnapshot> = synchronized(lock) {
-        val root = rootInActiveWindow ?: return ArrayList()
         val out = ArrayList<UiNodeSnapshot>()
-        val stack = java.util.ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var visited = 0
-        while (stack.isNotEmpty() && out.size < maxNodes && visited < maxNodes * 4) {
-            val node = stack.poll() ?: break
-            visited++
-            val snap = snap(node)
-            // Drop totally-empty boxes to keep the dump small for the text model.
-            val text = snap.text?.takeIf { it.isNotBlank() }
-            val desc = snap.contentDescription?.takeIf { it.isNotBlank() }
-            if (text != null || desc != null || snap.clickable || snap.editable) {
-                out.add(snap)
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { stack.add(it) }
-            }
-            recycleNode(node)
+        val (screenW, screenH) = screenSize()
+        val display = Rect(0, 0, screenW, screenH)
+        val visited = intArrayOf(0)
+        val seen = HashSet<String>()
+        for (raw in activeRawRoots()) {
+            if (out.size >= maxNodes || visited[0] >= maxNodes * 4) break
+            val clip = Rect(display)
+            raw.bounds?.let { clip.intersect(it) }
+            collectNode(raw.node, clip, raw.windowId, raw.windowType, 0, out, maxNodes, visited, seen)
+            safeRecycle(raw.node)
         }
-        // 提前退出（节点数/上限）时回收栈中残留节点，避免 API<33 的实例泄漏。
-        drainAndRecycle(stack)
         return out
+    }
+
+    /**
+     * 合并截图与 UI 树为一次原子快照：先异步触发硬件截图，同步 dump 多窗口树，
+     * 再等截图落盘。width/height 取位图自身维度，调用方拿到的坐标与该图严格一致，
+     * 避免「树是上一帧、图是这一帧」的相位差。截图失败不影响树返回。
+     */
+    fun atomicSnapshot(cacheDir: File): AtomicSnapshot {
+        val latch = CountDownLatch(1)
+        val holder = AtomicReference<ScreenshotResult?>(null)
+        val failed = AtomicReference<Int?>(null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            dispatchScreenshot(holder, failed, latch)
+        } else {
+            latch.countDown()
+        }
+        val nodes = dumpCurrentUi()
+        val (defaultW, defaultH) = screenSize()
+
+        if (!latch.await(SCREENSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            return AtomicSnapshot(null, nodes, defaultW, defaultH, "takeScreenshot timed out")
+        }
+        val result = holder.get()
+            ?: return AtomicSnapshot(null, nodes, defaultW, defaultH, "screenshot failed (code=${failed.get()})")
+        val buffer = result.hardwareBuffer
+            ?: return AtomicSnapshot(null, nodes, defaultW, defaultH, "screenshot returned no buffer")
+        try {
+            val bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                ?: return AtomicSnapshot(null, nodes, defaultW, defaultH, "could not wrap screenshot buffer")
+            val software = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            bitmap.recycle()
+            if (software == null) {
+                return AtomicSnapshot(null, nodes, defaultW, defaultH, "could not copy screenshot buffer")
+            }
+            try {
+                val file = File(cacheDir, "atomic_${System.currentTimeMillis()}.png")
+                file.outputStream().use { out ->
+                    software.compress(Bitmap.CompressFormat.PNG, 90, out)
+                }
+                return AtomicSnapshot(file.absolutePath, nodes, software.width, software.height, null)
+            } finally {
+                software.recycle()
+            }
+        } finally {
+            buffer.close()
+        }
     }
 
     /** Click the first node whose text or content-description contains [label]. */
     fun clickByLabel(label: String): Boolean = synchronized(lock) {
-        val root = rootInActiveWindow ?: return false
         val needle = label.trim()
-        val found = findNode(root) { n ->
-            val t = n.text?.toString() ?: ""
-            val d = n.contentDescription?.toString() ?: ""
-            n.isClickable && (t.contains(needle, ignoreCase = true) || d.contains(needle, ignoreCase = true))
+        // 先查活动窗口；弹窗/菜单在独立窗口时再遍历所有窗口兜底。
+        val root = rootInActiveWindow
+        if (root != null) {
+            val found = findNode(root) { n -> matchesLabel(n, needle) }
+            if (found != null) {
+                val clicked = found.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                recycleNode(found)
+                recycleNode(root)
+                if (clicked) return true
+            } else {
+                recycleNode(root)
+            }
         }
-        val clicked = found?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        recycleNode(found)
-        recycleNode(root)
-        clicked
+        for (raw in activeRawRoots()) {
+            if (raw.node === root) { safeRecycle(raw.node); continue }
+            val found = findNode(raw.node) { n -> matchesLabel(n, needle) }
+            if (found != null) {
+                val clicked = found.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                recycleNode(found)
+                safeRecycle(raw.node)
+                return clicked
+            }
+            safeRecycle(raw.node)
+        }
+        false
     }
 
     /** Focus the target (if a hint is given) or an editable node, then type [text]. */
@@ -122,11 +223,7 @@ class AndroidUiControllerService : AccessibilityService() {
         val root = rootInActiveWindow ?: return false
         var edit: AccessibilityNodeInfo? = null
         if (!targetHint.isNullOrBlank()) {
-            val target = findNode(root) { n ->
-                val t = n.text?.toString() ?: ""
-                val d = n.contentDescription?.toString() ?: ""
-                (t.contains(targetHint, ignoreCase = true) || d.contains(targetHint, ignoreCase = true))
-            }
+            val target = findNode(root) { n -> matchesLabel(n, targetHint) }
             target?.let { t ->
                 t.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 recycleNode(t)
@@ -280,23 +377,9 @@ class AndroidUiControllerService : AccessibilityService() {
         val holder = AtomicReference<ScreenshotResult?>(null)
         val failed = AtomicReference<Int?>(null)
         try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        holder.set(screenshot)
-                        latch.countDown()
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        failed.set(errorCode)
-                        latch.countDown()
-                    }
-                },
-            )
+            dispatchScreenshot(holder, failed, latch)
             // 超时兜底：系统回调彻底丢失时不再永久阻塞调用线程。
-            if (!latch.await(5, TimeUnit.SECONDS)) {
+            if (!latch.await(SCREENSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 return ScreenshotOutcome.Failure("takeScreenshot timed out")
             }
             val result = holder.get()
@@ -335,12 +418,210 @@ class AndroidUiControllerService : AccessibilityService() {
         object NotSupported : ScreenshotOutcome()
     }
 
-    private fun snap(node: AccessibilityNodeInfo): UiNodeSnapshot {
-        val rect = android.graphics.Rect()
-        node.getBoundsInScreen(rect)
+    // ------------------------------------------------------------------ //
+    // 多窗口层级遍历（Artemis 风格）
+    // ------------------------------------------------------------------ //
+
+    /**
+     * 三层 root 发现策略：
+     * 1) getWindows() 按 Z 层级降序枚举所有窗口（App/弹窗/输入法/分屏）；
+     * 2) 无应用窗口时回退 rootInActiveWindow；
+     * 3) 仍为空则 findFocus 沿父链回溯到顶层 root。
+     */
+    private fun activeRawRoots(): List<RawRoot> {
+        val roots = ArrayList<RawRoot>()
+        val seen = HashSet<Int>()
+        var hasAppWindow = false
+
+        // Tier 1: 多窗口枚举
+        try {
+            val windows = windows
+            if (!windows.isNullOrEmpty()) {
+                val sorted = windows.sortedByDescending { it.layer }
+                for (w in sorted) {
+                    val root = windowRoot(w) ?: continue
+                    if (seen.add(root.hashCode())) {
+                        if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) hasAppWindow = true
+                        val bounds = Rect()
+                        w.getBoundsInScreen(bounds)
+                        roots.add(
+                            RawRoot(
+                                root,
+                                if (bounds.isEmpty()) null else bounds,
+                                w.id,
+                                resolveWindowType(w.type),
+                            )
+                        )
+                    } else {
+                        safeRecycle(root)
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+
+        // Tier 2: 活动窗口兜底
+        if (!hasAppWindow || roots.isEmpty()) {
+            try {
+                rootInActiveWindow?.let { r ->
+                    if (seen.add(r.hashCode())) {
+                        roots.add(0, RawRoot(r, null, r.windowId, "application"))
+                    } else {
+                        safeRecycle(r)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Tier 3: 焦点回溯（AccessibilityService 无 findFocus，从活动窗口 root 找）
+        if (roots.isEmpty()) {
+            try {
+                val active = rootInActiveWindow
+                val focused = active?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: active?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                if (focused != null) {
+                    var current = focused
+                    var parent = current.parent
+                    while (parent != null) {
+                        if (current !== focused) safeRecycle(current)
+                        current = parent
+                        parent = current.parent
+                    }
+                    if (seen.add(current.hashCode())) {
+                        roots.add(0, RawRoot(current, null, current.windowId, "application"))
+                    } else {
+                        safeRecycle(current)
+                    }
+                }
+                safeRecycle(focused)
+                safeRecycle(active)
+            } catch (_: Throwable) {}
+        }
+        return roots
+    }
+
+    private fun resolveWindowType(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "application"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "input_method"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "system"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "accessibility_overlay"
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "split_screen_divider"
+        else -> "unknown"
+    }
+
+    /** API 33+ 用 PREFETCH_DESCENDANTS_HYBRID 一次拿整棵子树，省 Binder 往返；低版本走无参版。 */
+    @Suppress("NewApi")
+    private fun windowRoot(w: AccessibilityWindowInfo): AccessibilityNodeInfo? = try {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                w.getRoot(PREFETCH_DESCENDANTS_HYBRID)
+            } catch (_: Throwable) {
+                w.root
+            }
+        } else {
+            w.root
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    @Suppress("NewApi")
+    private fun childOf(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = try {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                node.getChild(index, PREFETCH_DESCENDANTS_HYBRID)
+            } catch (_: Throwable) {
+                node.getChild(index)
+            }
+        } else {
+            node.getChild(index)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * 先序收集一个窗口 root 下所有「有文本 / 可交互」的节点。bounds 与 clip（屏幕∩窗口∩
+     * scrollable 祖先）求交，完全不可见的部分直接跳过；scrollable 节点收窄其后代的 clip，
+     * 使列表项只保留用户真正可点的那块。相同 (文本, bounds) 只保留一份。
+     */
+    private fun collectNode(
+        node: AccessibilityNodeInfo,
+        clip: Rect,
+        windowId: Int,
+        windowType: String?,
+        depth: Int,
+        out: ArrayList<UiNodeSnapshot>,
+        maxNodes: Int,
+        visited: IntArray,
+        seen: HashSet<String>,
+    ) {
+        if (depth > MAX_DEPTH || out.size >= maxNodes || visited[0] >= maxNodes * 4) return
+        visited[0]++
+
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (!bounds.intersect(clip)) return
+        if (bounds.isEmpty) return
+
+        val snap = snap(node, bounds, windowId, windowType)
+        val text = snap.text?.takeIf { it.isNotBlank() }
+        val desc = snap.contentDescription?.takeIf { it.isNotBlank() }
+        if (text != null || desc != null || snap.clickable || snap.editable) {
+            val key = buildString {
+                append(text?.lowercase() ?: "")
+                append('|')
+                append(desc?.lowercase() ?: "")
+                append('|')
+                append(bounds.left).append(',').append(bounds.top)
+            }
+            if (seen.add(key)) out.add(snap)
+        }
+
+        val childClip = if (snap.scrollable && !bounds.isEmpty) Rect(bounds) else clip
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (out.size >= maxNodes || visited[0] >= maxNodes * 4) break
+            val child = childOf(node, i) ?: continue
+            collectNode(child, childClip, windowId, windowType, depth + 1, out, maxNodes, visited, seen)
+            safeRecycle(child)
+        }
+    }
+
+    private fun snap(node: AccessibilityNodeInfo, bounds: Rect, windowId: Int, windowType: String?): UiNodeSnapshot {
+        var hint: String? = null
+        var showingHint = false
+        var errorText: String? = null
+        var stateDescription: String? = null
+        var isHeading = false
+        var paneTitle: String? = null
+        var tooltip: String? = null
+
+        // 富语义属性逐个 try-catch：个别 ROM 的 getter 会抛异常，不能让单个节点毁掉整棵 dump。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                hint = node.hintText?.toString()
+                if (node.isShowingHintText) {
+                    showingHint = true
+                }
+            } catch (_: Throwable) {}
+        }
+        try { errorText = node.error?.toString() } catch (_: Throwable) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try { stateDescription = node.stateDescription?.toString() } catch (_: Throwable) {}
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try { isHeading = node.isHeading } catch (_: Throwable) {}
+            try { paneTitle = node.paneTitle?.toString() } catch (_: Throwable) {}
+            try { tooltip = node.tooltipText?.toString() } catch (_: Throwable) {}
+        }
+
+        // 空输入框的 hint 会被框架当成 text 上报；剥离它避免纯文本模型把 placeholder 当成已有内容。
+        var text = node.text?.toString()
+        if (showingHint) text = ""
+
         return UiNodeSnapshot(
             nodeClass = node.className?.toString() ?: "",
-            text = node.text?.toString(),
+            text = text,
             contentDescription = node.contentDescription?.toString(),
             resourceId = node.viewIdResourceName,
             clickable = node.isClickable,
@@ -350,11 +631,29 @@ class AndroidUiControllerService : AccessibilityService() {
             focused = node.isFocused,
             scrollable = node.isScrollable,
             packageName = node.packageName?.toString(),
-            x = rect.left,
-            y = rect.top,
-            width = rect.width(),
-            height = rect.height(),
+            x = bounds.left,
+            y = bounds.top,
+            width = bounds.width(),
+            height = bounds.height(),
+            hint = hint,
+            errorText = errorText,
+            stateDescription = stateDescription,
+            isHeading = isHeading,
+            paneTitle = paneTitle,
+            tooltip = tooltip,
+            showingHintText = showingHint,
+            password = node.isPassword,
+            longClickable = node.isLongClickable,
+            selected = node.isSelected,
+            windowId = windowId,
+            windowType = windowType,
         )
+    }
+
+    private fun matchesLabel(n: AccessibilityNodeInfo, needle: String): Boolean {
+        val t = n.text?.toString() ?: ""
+        val d = n.contentDescription?.toString() ?: ""
+        return n.isClickable && (t.contains(needle, ignoreCase = true) || d.contains(needle, ignoreCase = true))
     }
 
     private fun findNode(root: AccessibilityNodeInfo, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -370,7 +669,7 @@ class AndroidUiControllerService : AccessibilityService() {
                 return node
             }
             for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { stack.add(it) }
+                childOf(node, i)?.let { stack.add(it) }
             }
             // 起点 root 由调用方负责回收，这里只回收遍历中获取的子节点。
             if (node !== root) recycleNode(node)
@@ -403,7 +702,7 @@ class AndroidUiControllerService : AccessibilityService() {
                     }
                 }
                 for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { stack.add(it) }
+                    childOf(node, i)?.let { stack.add(it) }
                 }
             }
             if (!recycled && node !== root) recycleNode(node)
@@ -411,6 +710,9 @@ class AndroidUiControllerService : AccessibilityService() {
         drainAndRecycle(stack)
         return best
     }
+
+    /** 回收由多窗口遍历（RawRoot）持有的节点；与 [recycleNode] 语义一致。 */
+    private fun safeRecycle(node: AccessibilityNodeInfo?) = recycleNode(node)
 
     /**
      * API<33 时 [AccessibilityNodeInfo] 实例由调用方负责回收（官方在 API 33 起改为
@@ -471,10 +773,73 @@ class AndroidUiControllerService : AccessibilityService() {
         rect
     }
 
+    private fun screenSize(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    /**
+     * 触发一次截图：系统对 takeScreenshot 每 ~333ms 限一次（errorCode=3），回调失败时
+     * 等 350ms 重试一次再放弃，比直接报错对连续观察友好得多。回调统一落 latch。
+     */
+    private fun dispatchScreenshot(
+        holder: AtomicReference<ScreenshotResult?>,
+        failed: AtomicReference<Int?>,
+        latch: CountDownLatch,
+    ) {
+        requestScreenshotOnce(holder, failed, latch, allowRetry = true)
+    }
+
+    @Suppress("NewApi")
+    private fun requestScreenshotOnce(
+        holder: AtomicReference<ScreenshotResult?>,
+        failed: AtomicReference<Int?>,
+        latch: CountDownLatch,
+        allowRetry: Boolean,
+    ) {
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        holder.set(screenshot)
+                        latch.countDown()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (allowRetry && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            screenshotExecutor.execute {
+                                try {
+                                    Thread.sleep(SCREENSHOT_RETRY_DELAY_MS)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                }
+                                requestScreenshotOnce(holder, failed, latch, allowRetry = false)
+                            }
+                            return
+                        }
+                        failed.set(errorCode)
+                        latch.countDown()
+                    }
+                },
+            )
+        } catch (_: Throwable) {
+            latch.countDown()
+        }
+    }
+
     /** Tiny holder for a 4-int coordinate quadruple used by [swipeDirection]. */
     private data class Quad(val x1: Int, val y1: Int, val x2: Int, val y2: Int)
 
     companion object {
+        private const val MAX_DEPTH = 60
+        private const val PREFETCH_DESCENDANTS_HYBRID = 1 shl 3
+
+        private const val ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT = 3
+        private const val SCREENSHOT_RETRY_DELAY_MS = 350L
+        private const val SCREENSHOT_TIMEOUT_MS = 5_000L
+
         private val lock = Any()
 
         /** Set on [onServiceConnected], cleared on [onUnbind]. Never holds a strong view owner. */

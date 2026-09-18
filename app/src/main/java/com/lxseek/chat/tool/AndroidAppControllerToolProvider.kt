@@ -160,6 +160,48 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
                 ),
             )),
             ToolDefinition(function = ToolFunction(
+                name = "android_find",
+                description = "Structural pre-scan: search the accessibility tree for an element by exact/substring text match WITHOUT a screenshot, returning its stable index + center coordinate. Use this first when you know roughly what the target says (e.g. '发送', 'Settings'); it is far cheaper than android_see. Multiple candidates are listed best-first so you can pick by index. For Canvas/WebView interiors that expose no text, fall back to android_see.",
+                parameters = ToolParameters(
+                    properties = mapOf(
+                        "query" to prop("string", "Text or content-description to find; substring match, case-insensitive."),
+                        "limit" to prop("integer", "Optional max candidates to return (default 8, max 20)."),
+                    ),
+                    required = listOf("query"),
+                ),
+            )),
+            ToolDefinition(function = ToolFunction(
+                name = "android_ui_detail",
+                description = "Read the full semantic detail of one element by its stable index from android_read_ui/android_find: hint (input placeholder), errorText (form validation error), stateDescription (Compose expanded/collapsed), password, longClickable, selected, windowType. Use when a form is rejecting input or you need to know whether a field is actually empty (hint vs text).",
+                parameters = ToolParameters(
+                    properties = mapOf(
+                        "index" to prop("integer", "Stable element index from android_read_ui or android_find."),
+                    ),
+                    required = listOf("index"),
+                ),
+            )),
+            ToolDefinition(function = ToolFunction(
+                name = "android_find",
+                description = "Structural pre-scan: search the accessibility tree for an element by exact/substring text match WITHOUT a screenshot, returning its stable index + center coordinate. Use this first when you know roughly what the target says (e.g. '发送', 'Settings'); it is far cheaper than android_see. Multiple candidates are listed best-first so you can pick by index. For Canvas/WebView interiors that expose no text, fall back to android_see.",
+                parameters = ToolParameters(
+                    properties = mapOf(
+                        "query" to prop("string", "Text or content-description to find; substring match, case-insensitive."),
+                        "limit" to prop("integer", "Optional max candidates to return (default 8, max 20)."),
+                    ),
+                    required = listOf("query"),
+                ),
+            )),
+            ToolDefinition(function = ToolFunction(
+                name = "android_ui_detail",
+                description = "Read the full semantic detail of one element by its stable index from android_read_ui/android_find: hint (input placeholder), errorText (form validation error), stateDescription (Compose expanded/collapsed), password, longClickable, selected, windowType. Use when a form is rejecting input or you need to know whether a field is actually empty (hint vs text).",
+                parameters = ToolParameters(
+                    properties = mapOf(
+                        "index" to prop("integer", "Stable element index from android_read_ui or android_find."),
+                    ),
+                    required = listOf("index"),
+                ),
+            )),
+            ToolDefinition(function = ToolFunction(
                 name = "android_go_back",
                 description = "Simulate the system back button.",
                 parameters = ToolParameters(properties = emptyMap()),
@@ -223,7 +265,8 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
         name.startsWith("android_") || name.startsWith("wechat_")
 
     override fun riskLevel(name: String): RiskLevel = when (name) {
-        "android_accessibility_status", "android_read_ui", "android_known_apps", "android_wait_for" -> RiskLevel.ReadOnly
+        "android_accessibility_status", "android_read_ui", "android_find", "android_ui_detail",
+        "android_known_apps", "android_wait_for" -> RiskLevel.ReadOnly
         "android_open_app", "android_go_back", "android_go_home", "android_press_key" -> RiskLevel.LowRisk
         // Clicking/typing/swiping inside another app can cause real side effects (sending, posting).
         "android_click", "android_input", "android_focus_clear_text", "android_swipe",
@@ -241,6 +284,8 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
                 "android_accessibility_status" -> statusJson()
                 "android_known_apps" -> knownAppsJson()
                 "android_read_ui" -> readUiJson()
+                "android_find" -> find(arguments)
+                "android_ui_detail" -> uiDetail(arguments)
                 "android_open_app" -> openApp(arguments)
                 "android_click" -> click(arguments)
                 "android_input" -> input(arguments)
@@ -319,6 +364,17 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
                         put("enabled", n.enabled)
                         put("focused", n.focused)
                         if (n.scrollable) put("scrollable", true)
+                        if (n.password) put("password", true)
+                        if (n.longClickable) put("longClickable", true)
+                        if (n.selected) put("selected", true)
+                        if (n.isHeading) put("heading", true)
+                        n.windowType?.let { wt ->
+                            if (wt != "application") put("windowType", wt)
+                        }
+                        // 输入框 placeholder 单独报出，避免与空输入框的假 text 混淆。
+                        n.hint?.takeIf { it.isNotBlank() }?.let { put("hint", it) }
+                        n.errorText?.takeIf { it.isNotBlank() }?.let { put("errorText", it) }
+                        n.stateDescription?.takeIf { it.isNotBlank() }?.let { put("state", it) }
                         put("cx", n.x + n.width / 2)
                         put("cy", n.y + n.height / 2)
                     })
@@ -326,6 +382,101 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
             })
         }
     }.toString()
+
+    /**
+     * android_find — 结构预扫描：只查无障碍树，不截图。query 做不区分大小写的子串匹配，
+     * 命中即给稳定 index + 中心坐标。命中唯一时可直接 android_click index=<i>，避免一整轮
+     * 视觉调用（对应 Artemis 的 structural pre-pass：UI 树能精确回答的部分不再花钱让模型看）。
+     */
+    private fun find(arguments: String): String {
+        val svc = service() ?: return err("accessibility_off", "Enable accessibility first.")
+        val query = argString("query", arguments)
+        if (query.isNullOrBlank()) return err("no_query", "Missing query.")
+        val limit = argInt("limit", arguments)?.coerceIn(1, 20) ?: 8
+        val needle = query.trim()
+        val nodes = svc.dumpCurrentUi()
+        val hits = nodes.mapIndexedNotNull { i, n ->
+            val label = labelFor(n)
+            val matched = label?.contains(needle, ignoreCase = true) == true ||
+                n.resourceId?.contains(needle, ignoreCase = true) == true
+            if (!matched) return@mapIndexedNotNull null
+            Triple(i, n, label)
+        }
+        // 短命中排在前面（通常更接近用户想要的精确控件），再按窗口类型区分弹窗/输入法。
+        val ranked = hits.sortedBy { (_, n, _) ->
+            val len = labelFor(n)?.length ?: Int.MAX_VALUE
+            len
+        }.take(limit)
+        return buildJsonObject {
+            put("type", "android_find")
+            put("status", if (ranked.isEmpty()) "not_found" else "ok")
+            put("query", query)
+            put("hits", buildJsonArray {
+                ranked.forEach { (i, n, label) ->
+                    add(buildJsonObject {
+                        put("i", i)
+                        label?.let { put("label", it) }
+                        n.resourceId?.let { put("id", it.substringAfterLast('/')) }
+                        put("clickable", n.clickable)
+                        put("editable", n.editable)
+                        n.windowType?.let { wt -> if (wt != "application") put("windowType", wt) }
+                        put("cx", n.x + n.width / 2)
+                        put("cy", n.y + n.height / 2)
+                        put("hint", "Tap it with android_click index=$i.")
+                    })
+                }
+            })
+            if (ranked.isEmpty()) {
+                put("hint", "No accessibility node matches '$query'. If the target is drawn on a Canvas/WebView, use android_see (screenshot + grid).")
+            }
+        }.toString()
+    }
+
+    /**
+     * android_ui_detail — 按稳定 index 读取单个节点的全部富语义字段。输入框判空
+     * （showingHintText 分离 placeholder 与真文本）、表单校验错误、Compose 展开态等
+     * 只有这里能看到，readUiJson 为省 token 只带常用位。
+     */
+    private fun uiDetail(arguments: String): String {
+        val svc = service() ?: return err("accessibility_off", "Enable accessibility first.")
+        val index = argInt("index", arguments) ?: return err("no_index", "Missing index.")
+        val n = indexedNode(svc, index)
+            ?: return notFound("index", "No element at index $index. Re-run android_read_ui.")
+        return buildJsonObject {
+            put("type", "android_ui_detail")
+            put("i", index)
+            put("class", n.nodeClass)
+            put("text", n.text ?: "")
+            labelFor(n)?.let { put("label", it) }
+            n.contentDescription?.let { put("contentDescription", it) }
+            n.resourceId?.let { put("id", it) }
+            n.packageName?.let { put("package", it) }
+            put("bounds", "${n.x},${n.y} ${n.width}x${n.height}")
+            put("cx", n.x + n.width / 2)
+            put("cy", n.y + n.height / 2)
+            put("clickable", n.clickable)
+            put("editable", n.editable)
+            put("enabled", n.enabled)
+            put("focused", n.focused)
+            put("checked", n.checked)
+            put("selected", n.selected)
+            put("scrollable", n.scrollable)
+            put("longClickable", n.longClickable)
+            put("password", n.password)
+            n.windowType?.let { put("windowType", it) }
+            n.hint?.let { put("hint", it) }
+            n.errorText?.let { put("errorText", it) }
+            n.stateDescription?.let { put("stateDescription", it) }
+            if (n.isHeading) put("heading", true)
+            n.paneTitle?.let { put("paneTitle", it) }
+            n.tooltip?.let { put("tooltip", it) }
+            // showingHintText=true 意味着字段为空、placeholder 被框架当 text 上报。
+            put("showingHintText", n.showingHintText)
+            if (n.showingHintText) {
+                put("note", "Field is EMPTY; the hint text is the placeholder, not existing content.")
+            }
+        }.toString()
+    }
 
     private fun openApp(arguments: String): String {
         val arg = argString("appId", arguments)
@@ -687,40 +838,38 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
      * screenshot + cell map; if action is tap/swipe and coordinates are supplied, convert
      * to pixels and dispatch the gesture. The multimodal LLM does the actual seeing; this
      * tool only draws the grid and does the coordinate maths.
+     *
+     * 用 atomicSnapshot 同时抓截图与 UI 树：标注尺寸以位图自身宽高为基准，网格/坐标与
+     * 模型看到的图严格对齐，不再存在「树是上一帧、图是这一帧」的相位差。
      */
     private fun see(arguments: String): String {
         val svc = service() ?: return err("accessibility_off", "Enable accessibility first.")
         val instruction = argString("instruction", arguments) ?: return err("no_instruction", "Missing instruction.")
         val gridSize = argInt("grid_size", arguments)?.coerceIn(2, 12) ?: 4
         val action = argString("action", arguments) ?: "look"
-        val (screenW, screenH) = screenSize()
 
-        // 1) Capture + annotate with a numbered grid.
-        val capture = svc.takeScreenshot(app.cacheDir)
-        val annotatedPath: String = when (capture) {
-            is AndroidUiControllerService.ScreenshotOutcome.Success -> {
-                val src = BitmapFactory.decodeFile(capture.path)
-                    ?: return err("decode_failed", "Could not decode screenshot.")
-                val annotated = VisionAssist.drawGridOverlay(src, gridSize)
-                src.recycle()
-                try {
-                    val file = File(app.cacheDir, "see_${System.currentTimeMillis()}.png")
-                    file.outputStream().use { annotated.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
-                    file.absolutePath
-                } finally {
-                    annotated.recycle()
-                }
+        // 1) Atomic snapshot: screenshot + UI tree from the same instant.
+        val snapshot = svc.atomicSnapshot(app.cacheDir)
+        val screenW = snapshot.width
+        val screenH = snapshot.height
+        val annotatedPath: String? = snapshot.screenshotPath?.let { path ->
+            val src = BitmapFactory.decodeFile(path)
+                ?: return buildJsonObject {
+                    put("type", "android_see"); put("status", "error"); put("error", "decode_failed")
+                }.toString()
+            val annotated = VisionAssist.drawGridOverlay(src, gridSize)
+            src.recycle()
+            try {
+                val file = File(app.cacheDir, "see_${System.currentTimeMillis()}.png")
+                file.outputStream().use { annotated.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+                file.absolutePath
+            } finally {
+                annotated.recycle()
             }
-            is AndroidUiControllerService.ScreenshotOutcome.Failure ->
-                return buildJsonObject {
-                    put("type", "android_see"); put("status", "error"); put("error", "capture_failed")
-                    capture.reason?.let { put("reason", it) }
-                }.toString()
-            AndroidUiControllerService.ScreenshotOutcome.NotSupported ->
-                return buildJsonObject {
-                    put("type", "android_see"); put("status", "not_supported")
-                    put("reason", "Screenshot needs Android 11 (API 30)+.")
-                }.toString()
+        }
+        // 截图失败时仍给出树索引与 cells，模型可退到 android_read_ui/android_find 继续。
+        if (annotatedPath == null) {
+            snapshot.screenshotError?.let { DebugLog.w("AndroidSee", "screenshot unavailable: $it") }
         }
 
         // 2) Cell map so the model can resolve ids without doing arithmetic.
@@ -780,7 +929,26 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
             put("grid_size", gridSize)
             put("screen_width", screenW)
             put("screen_height", screenH)
-            put("annotated_path", annotatedPath)
+            if (annotatedPath != null) {
+                put("annotated_path", annotatedPath)
+            } else {
+                put("annotated_path", "null")
+                put("screenshot_error", snapshot.screenshotError ?: "unavailable")
+                // 截图失败时把同帧 UI 树里可交互元素带出来，模型可退到 index 点击。
+                put("ui_items", buildJsonArray {
+                    snapshot.nodes.forEachIndexed { i, n ->
+                        add(buildJsonObject {
+                            put("i", i)
+                            labelFor(n)?.let { put("label", it) }
+                            put("clickable", n.clickable)
+                            put("editable", n.editable)
+                            put("cx", n.x + n.width / 2)
+                            put("cy", n.y + n.height / 2)
+                        })
+                    }
+                })
+                put("fallback_hint", "Screenshot unavailable; use android_read_ui / android_find / android_click index=<i> instead.")
+            }
             put("cells", cells)
             put("note", "Ids 1..N² row-major from top-left. Next: action=tap/swipe with grid_id or fx/fy (0..1).")
             actionStatus?.let { put("action_status", it) }
@@ -798,6 +966,7 @@ class AndroidAppControllerToolProvider(private val app: Application) : ToolProvi
         return metrics.widthPixels to metrics.heightPixels
     }
 
+    
 
     /**
      * 打开微信并尽力而为地搜到联系人、点进聊天窗口。每一步都返回结构化结果：
