@@ -87,7 +87,15 @@ jobs:
           LXCHAT_EXPECTED_SIGNATURE_SHA256: ${{ secrets.LXCHAT_EXPECTED_SIGNATURE_SHA256 }}
           LXCHAT_V2_PUBKEY_B64: ${{ secrets.LXCHAT_V2_PUBKEY_B64 }}
           LXCHAT_UPDATE_PUBKEY_B64: ${{ secrets.LXCHAT_UPDATE_PUBKEY_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
+          # 期望签名摘要可由 release.jks 直接推导（避免多维护一份易漂移的 secret）。
+          if [ -z "$LXCHAT_EXPECTED_SIGNATURE_SHA256" ] && [ -f release.jks ] && [ -n "$KEY_ALIAS" ]; then
+            LXCHAT_EXPECTED_SIGNATURE_SHA256=$(keytool -list -v -keystore release.jks \
+              -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null \
+              | grep -m1 'SHA256:' | sed 's/.*SHA256: //' | tr -d ':' | tr -d ' ' | tr 'A-F' 'a-f')
+          fi
           if [ -z "$LXCHAT_HMAC_SECRET" ]; then
             echo "::error::LXCHAT_HMAC_SECRET is not configured. It must byte-match the activation server's hmac_secret."
             exit 1
@@ -249,6 +257,9 @@ jobs:
           if-no-files-found: error
 
   release:
+    # 仅 tag push 创建 GitHub Release；workflow_dispatch 手动运行只构建并上传
+    # 构建产物（用于发版前终审提取 APK 内实际值），不会提前创建 Release。
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [get-version, build-android, build-native-llama]
     runs-on: ubuntu-latest
     env:

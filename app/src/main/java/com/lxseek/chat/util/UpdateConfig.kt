@@ -18,10 +18,11 @@ object UpdateConfig {
     /**
      * 生产更新签名公钥（raw 32 字节 Ed25519 public key 的 base64）。
      *
-     * 由服务端 #4 生成 `/etc/lxchat-activate/update-ed25519.json` 后提供；
-     * 填入前 release 门禁失败（防止产出"无法校验任何更新"的包）。
+     * 对应服务端 `/etc/lxchat-activate/update-ed25519.json`；architect 已用
+     * 私钥文件做密码学验证（sign/verify 闭环），与 `update.expected_public_key_b64`
+     * 必须逐字节一致。公钥公开，可安全入库；私钥只存在于服务端。
      */
-    const val PRODUCTION_UPDATE_PUBKEY_B64 = ""
+    const val PRODUCTION_UPDATE_PUBKEY_B64 = "lRk0W+2zMWpNYXyT5Yl2P0d2SIO1aXFVeiw4g1QrIYs="
 
     /** 更新清单地址（Go：`GET /lxchat/update.json`，`Cache-Control: no-store`）。 */
     const val MANIFEST_URL = "https://activate.lxseek.com/lxchat/update.json"
