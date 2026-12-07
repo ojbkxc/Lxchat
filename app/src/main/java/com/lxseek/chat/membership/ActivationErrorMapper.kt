@@ -30,7 +30,7 @@ fun mapActivationFailure(
         "expired" -> return ActivationResult.Expired
         "trial_already_used" -> return ActivationResult.TrialAlreadyUsed
         "order_not_paid" -> return ActivationResult.OrderNotPaid
-        "yipay_query_failed", "internal_error" -> return ActivationResult.ServerError(msg.trim())
+        "yipay_query_failed", "internal_error" -> return ActivationResult.ServerError(msg.orEmpty().trim())
         "invalid_plan", "invalid_plan_id" -> return ActivationResult.InvalidPlan
         "already_lifetime" -> return ActivationResult.AlreadyLifetime
         "rate_limited" -> return ActivationResult.RateLimited

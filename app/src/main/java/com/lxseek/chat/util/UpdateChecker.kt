@@ -1,5 +1,6 @@
 package com.lxseek.chat.util
 
+import com.lxseek.chat.api.HttpClient
 import com.lxseek.chat.membership.Ed25519Verifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
