@@ -31,7 +31,7 @@ class StartupMaintenanceCoordinatorTest {
         fixture.coordinator.start()
         runCurrent()
 
-        coVerify(exactly = 0) { fixture.settings.sm.saveLastUpdateCheckTime(any()) }
+        coVerify(exactly = 0) { fixture.sm.saveLastUpdateCheckTime(any()) }
         assertTrue(fixture.checkedVersions.isEmpty())
     }
 
@@ -41,7 +41,7 @@ class StartupMaintenanceCoordinatorTest {
         val update = UpdateInfo("3.0", "https://example.invalid", "notes")
         fixture.autoUpdateCheck.value = true
         fixture.lastUpdateCheckTime.value = 1L
-        coEvery { fixture.settings.sm.saveLastUpdateCheckTime(DAY_MS + 2L) } answers {
+        coEvery { fixture.sm.saveLastUpdateCheckTime(DAY_MS + 2L) } coAnswers {
             fixture.events += "timestamp"
         }
         fixture.updateResult = update
