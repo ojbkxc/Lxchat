@@ -1,6 +1,7 @@
 package com.lxseek.chat.membership
 
 import android.content.Context
+import java.util.Locale
 
 /**
  * 激活管理器：封装 [CloudApi] + 本地验证 + 设备身份获取。
@@ -30,7 +31,9 @@ class ActivationManager(
     /** 激活码激活（联网：POST /api/activate_by_code）。 */
     suspend fun activate(code: String): ActivationResult {
         val deviceId = DeviceIdCard.getDeviceId(context)
-        return cloudApi.activate(code, deviceId)
+        // M2：服务端按原样精确匹配激活码；输入统一 trim + 大写，避免用户输入
+        // 小写/空格被误判为 invalid_code。
+        return cloudApi.activate(code.trim().uppercase(Locale.ROOT), deviceId)
     }
 
     /**
@@ -85,14 +88,14 @@ class ActivationManager(
     /**
      * 创建支付订单（云端生成订单 + 支付 URL）。
      *
-     * @param amount 金额（元，字符串保留两位小数；服务端按 [planId] 定价时此字段仅作参考）
-     * @param planId 套餐 ID（[PlanCatalog] 中的 id），空字符串回退旧逻辑
-     * @return 订单结果（含支付 URL 和订单号），失败返回 null
+     * @param amount 金额（元，字符串；服务端按 [planId] 定价时此字段仅作参考）
+     * @param planId 套餐 ID（[PlanCatalog] 中的 id）
+     * @return [PaymentOrderOutcome.Success] 或带明确原因的 [PaymentOrderOutcome.Failure]
      */
     suspend fun createPaymentOrder(
         amount: String,
         planId: String = "",
-    ): PaymentOrderResult? {
+    ): PaymentOrderOutcome {
         val deviceId = DeviceIdCard.getDeviceId(context)
         return cloudApi.createPaymentOrder(deviceId, amount, planId)
     }

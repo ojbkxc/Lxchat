@@ -25,7 +25,13 @@ object MembershipSecrets {
 
     private const val TAG = "MembershipSecrets"
 
-    /** HMAC-SHA256 共享密钥（激活服务器与客户端一致）；空串 = 未配置。 */
+    /**
+     * HMAC-SHA256 共享密钥（激活服务器与客户端一致）；空串 = 未配置。
+     *
+     * 仅用于**验证存量 v1 凭证**（新凭证为 Ed25519 v2，由服务端私钥签名，
+     * 客户端只持公钥）。release 构建不再使用该密钥签发任何凭证；且 v1
+     * 本地接受有编译期截止时间 [LxchatV2Config.LEGACY_V1_ACCEPT_UNTIL_MS]。
+     */
     val hmacSecret: String
         get() = BuildConfig.LXCHAT_HMAC_SECRET
 

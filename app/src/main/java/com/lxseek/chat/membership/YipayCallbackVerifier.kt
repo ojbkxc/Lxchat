@@ -32,6 +32,12 @@ class YipayCallbackVerifier(
         val tradeStatus: String, // 交易状态 (TRADE_SUCCESS)
         val sign: String,        // 签名
         val signType: String,    // 签名类型 (MD5)
+        /**
+         * 回调中的**全部**参数（含 sign/sign_type）。H4：网关可能追加额外参数
+         * 并纳入签名，必须按"除 sign/sign_type 外全部参数"验签，不能只取固定 7 个。
+         * 为空时回退到固定字段（向后兼容旧调用/测试）。
+         */
+        val allParams: Map<String, String> = emptyMap(),
     )
 
     /** Verify the callback signature. Returns true iff the MD5 sign matches. */
@@ -48,20 +54,31 @@ class YipayCallbackVerifier(
     /**
      * Build the sign string for verification (按参数名排序后拼接).
      * Exposed for debugging/logging; callers should normally use [verify].
+     *
+     * H4：优先使用回调中的**全部参数**（除 sign/sign_type，空值剔除），
+     * 与服务端/网关的签名范围一致；[CallbackParams.allParams] 为空时回退到
+     * 固定字段（兼容旧调用）。
      */
     fun buildSignString(params: CallbackParams): String {
-        val map = sortedMapOf<String, String>(
-            "pid" to params.pid,
-            "trade_no" to params.tradeNo,
-            "out_trade_no" to params.outTradeNo,
-            "type" to params.type,
-            "name" to params.name,
-            "money" to params.money,
-            "trade_status" to params.tradeStatus,
-        )
-        // Drop blank values per the spec.
-        val joined = map.filterValues { it.isNotBlank() }
-            .entries.joinToString(separator = "&") { (k, v) -> "$k=$v" }
+        val source: Map<String, String> = if (params.allParams.isNotEmpty()) {
+            params.allParams
+        } else {
+            mapOf(
+                "pid" to params.pid,
+                "trade_no" to params.tradeNo,
+                "out_trade_no" to params.outTradeNo,
+                "type" to params.type,
+                "name" to params.name,
+                "money" to params.money,
+                "trade_status" to params.tradeStatus,
+            )
+        }
+        val joined = source
+            .filterKeys { it != "sign" && it != "sign_type" }
+            .filterValues { it.isNotBlank() }
+            .toSortedMap()
+            .entries
+            .joinToString(separator = "&") { (k, v) -> "$k=$v" }
         val raw = joined + merchantKey
         return CryptoUtils.md5Hex(raw)
     }

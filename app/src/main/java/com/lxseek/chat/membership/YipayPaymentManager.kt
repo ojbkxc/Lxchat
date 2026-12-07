@@ -1,14 +1,13 @@
 package com.lxseek.chat.membership
 
 import android.net.Uri
+import com.lxseek.chat.api.HttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 /**
  * Yipay（易支付）支付管理器 —— 构建网关提交 URL 并解析/校验 DeepLink 回调。
@@ -103,6 +102,14 @@ class YipayPaymentManager {
         val tradeStatus = uri.getQueryParameter("trade_status") ?: return null
         val sign = uri.getQueryParameter("sign") ?: return null
         val signType = uri.getQueryParameter("sign_type") ?: "MD5"
+        // H4：保留回调中的全部参数，按网关签名范围（除 sign/sign_type 外全部）
+        // 验签；网关追加的任何参数都参与计算，避免漏验/误拒。
+        val allParams = buildMap {
+            uri.queryParameterNames.forEach { key ->
+                val value = uri.getQueryParameter(key)
+                if (value != null) put(key, value)
+            }
+        }
         return YipayCallbackVerifier.CallbackParams(
             pid = pid,
             tradeNo = tradeNo,
@@ -113,6 +120,7 @@ class YipayPaymentManager {
             tradeStatus = tradeStatus,
             sign = sign,
             signType = signType,
+            allParams = allParams,
         )
     }
 
@@ -125,6 +133,8 @@ class YipayPaymentManager {
      * 由调用方决定是否仅依赖服务器对账。
      */
     fun verifyCallback(config: YipayConfig, params: YipayCallbackVerifier.CallbackParams): Boolean {
+        // 商户 ID 必须与客户端/服务端配置一致（当前生产 pid=1000）。
+        if (config.pid.isNotBlank() && params.pid != config.pid) return false
         val verifier = YipayCallbackVerifier(config.merchantKey)
         return verifier.verify(params)
     }
@@ -155,7 +165,7 @@ class YipayPaymentManager {
                     "&key=${URLEncoder.encode(config.merchantKey, "UTF-8")}" +
                     "&out_trade_no=${URLEncoder.encode(outTradeNo, "UTF-8")}"
                 val request = Request.Builder().url(url).get().build()
-                queryClient.newCall(request).execute().use { response ->
+                HttpClient.paymentClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext null
                     val body = response.body.string()
                     val parsed = queryJson.decodeFromString<QueryResponse>(body)
@@ -173,19 +183,8 @@ class YipayPaymentManager {
         }
 
     companion object {
-        /** Dedicated client for order-status queries: short timeouts, no streaming.
-         *  Certificate pinning prevents MITM packet sniffing on pay.lxseek.com. */
-        private val queryClient: OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
-            .certificatePinner(
-                okhttp3.CertificatePinner.Builder()
-                    .add("pay.lxseek.com", "sha256/yZ1amwQO/r0SSBhz48UcPsaNPElxwEZvQaCP/8iRAxE=")
-                    .build()
-            )
-            .build()
-
+        // 证书 pinning 统一由 HttpClient.paymentClient 提供（pay.lxseek.com，
+        // 主/备 pin + fail-closed + 不走代理），不再在此硬编码叶证书 pin。
         private val queryJson: Json = Json { ignoreUnknownKeys = true }
     }
 }

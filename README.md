@@ -15,7 +15,7 @@
 
 ## Download
 
-**Latest: v1.0.30**
+**Latest: v1.0.20**
 
 [![F-Droid](https://img.shields.io/badge/F--Droid-Install-blue?logo=fdroid)](https://f-droid.org/packages/com.lxseek.chat/)
 &nbsp;&nbsp;

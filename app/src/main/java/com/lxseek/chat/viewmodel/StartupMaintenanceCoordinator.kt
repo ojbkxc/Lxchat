@@ -43,11 +43,14 @@ internal class StartupMaintenanceCoordinator(
     }
 
     private suspend fun checkForUpdateIfDue() {
-        if (!settings.sm.autoUpdateCheck.first()) return
+        val autoCheck = settings.sm.autoUpdateCheck.first()
         val checkedAt = now()
         if (checkedAt - settings.sm.lastUpdateCheckTime.first() <= UPDATE_INTERVAL_MS) return
         settings.sm.saveLastUpdateCheckTime(checkedAt)
-        checkUpdate(currentVersion())?.let(onUpdateFound)
+        val info = checkUpdate(currentVersion()) ?: return
+        // §12.11：强制更新（current < min_supported_version）必须弹出，即使
+        // 用户关闭了"自动检查更新"；普通可选更新仍尊重该开关。
+        if (info.isForced || autoCheck) onUpdateFound(info)
     }
 
     private suspend fun remindAboutUncachedMessages() {

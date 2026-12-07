@@ -20,6 +20,22 @@ object MembershipRuntime {
     private var appContext: Context? = null
 
     /**
+     * 客户端完整性/反调试结果（§12.9 M1/M2）。
+     * 由 App 入口在启动时写入；失败时付费门一律按免费处理（fail-closed）。
+     * 这是缓解措施，不是根治；服务端权威校验仍是最终兜底。
+     */
+    @Volatile
+    private var integrityTrusted: Boolean = true
+
+    /** 设置完整性判定结果（启动时调用）。 */
+    fun setIntegrityTrusted(trusted: Boolean) {
+        integrityTrusted = trusted
+    }
+
+    /** 当前完整性判定；未设置时默认 true（例如单元测试/非 App 入口）。 */
+    fun isIntegrityTrusted(): Boolean = integrityTrusted
+
+    /**
      * 绑定应用上下文（幂等；后续调用在已绑定后为空操作）。
      * 只保存 applicationContext，避免持有 Activity 引用造成泄漏。
      */
@@ -41,6 +57,15 @@ object MembershipRuntime {
         val ctx = appContext ?: return null
         val cloudApi = LocalCloudApi(ctx)
         return CredentialTrust { cloudApi.verify(DeviceIdCard.getDeviceId(ctx)) }
+    }
+
+    /**
+     * M4（§12.3 策略 5）：采用服务端凭证后，补写设备指纹快照与时钟水位。
+     * 由 [LocalMembershipProvider.applyCredential] 调用。
+     */
+    fun recordCredentialApplied() {
+        val ctx = appContext ?: return
+        LocalCloudApi.recordCredentialTrustState(ctx)
     }
 }
 

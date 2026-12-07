@@ -1,0 +1,17 @@
+{
+  "note": "TEST-ONLY lxchat credential v2 vector shared by Go and Kotlin tests. seedHex must never be used in production.",
+  "payload_format": "{deviceId}|{tier}|{expiry}|{source}|{issued_at}|v2 (decimal epoch milliseconds, pipe separated, no spaces)",
+  "seedHex": "cfe6c80d32c4a69fd3cad5ee3659cc356495084a36e5309fc3dad8c23436f2e0",
+  "publicKeyB64": "RhW5HyLAm4Gt9mfikVl5OgXxHTL5UjazmxZEJ4OwhhU=",
+  "payload": "0123456789abcdef0123456789abcdef|Premium|1799999999999|activation_code|1799999000000|v2",
+  "credentialJson": {
+    "v": 2,
+    "deviceId": "0123456789abcdef0123456789abcdef",
+    "tier": "Premium",
+    "expiry": 1799999999999,
+    "source": "activation_code",
+    "issuedAt": 1799999000000,
+    "sig": "ZKE94DeYZJW//trRAyz0QlogclsCdsybgAhhLK2tx0t8vD+T/lnlyifAmrgB5BBT8adANL/Mb2i53al+yN69DA=="
+  },
+  "sigB64": "ZKE94DeYZJW//trRAyz0QlogclsCdsybgAhhLK2tx0t8vD+T/lnlyifAmrgB5BBT8adANL/Mb2i53al+yN69DA=="
+}

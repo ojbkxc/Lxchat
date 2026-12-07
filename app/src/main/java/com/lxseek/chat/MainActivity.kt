@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.StrictMode
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
@@ -63,6 +64,7 @@ import com.lxseek.chat.membership.LocalMembershipProvider
 import com.lxseek.chat.membership.MembershipTier
 import com.lxseek.chat.membership.PendingOrderStore
 import com.lxseek.chat.membership.RemoteCloudApi
+import com.lxseek.chat.membership.SecurityIntegrity
 import com.lxseek.chat.membership.YipayCallbackResult
 import com.lxseek.chat.membership.YipayConfig
 import com.lxseek.chat.membership.YipayPaymentManager
@@ -83,6 +85,9 @@ import com.lxseek.chat.ui.tasks.TaskHistoryPreviewState
 import com.lxseek.chat.ui.tasks.TaskHistoryPreviewStateSaver
 import com.lxseek.chat.ui.theme.LxChatTheme
 import com.lxseek.chat.util.CrashReporter
+import com.lxseek.chat.util.UpdateGate
+import com.lxseek.chat.util.UpdateInfo
+import com.lxseek.chat.util.UpdateInstaller
 import com.lxseek.chat.viewmodel.ChatViewModel
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -96,15 +101,28 @@ class MainActivity : ComponentActivity() {
     private val yipayCallbackResult = kotlinx.coroutines.flow.MutableStateFlow<YipayCallbackResult>(YipayCallbackResult.Idle)
 
     /**
-     * M2：Yipay 激活互斥标志。DeepLink 回调与 onResume 兜底查询可能并发触发，
-     * compareAndSet 保证同一时刻只有一个激活流程在跑（幂等 + 互斥）。
+     * M2/B4：Yipay 激活的按订单去重状态（DeepLink 与 onResume 共用）。
+     *
+     * 每个 out_trade_no 在本进程内记录尝试次数/结果，避免 DeepLink 与 onResume
+     * 同时触发导致服务端重复加时长；可重试失败允许冷却后最多再试一次。
      */
-    private val yipayActivationInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private class YipayOrderAttempt {
+        var inFlight: Boolean = false
+        var attempts: Int = 0
+        var lastAttemptAtElapsed: Long = 0L
+        var lastResult: ActivationResult? = null
+    }
+
+    private val yipayOrderAttempts = mutableMapOf<String, YipayOrderAttempt>()
 
     companion object {
         const val EXTRA_CONVERSATION_ID = "com.lxseek.chat.extra.CONVERSATION_ID"
         /** DeepLink host for the Yipay return_url: lxchat://yipay-callback */
         private const val YIPAY_CALLBACK_HOST = "yipay-callback"
+        /** 同一订单可重试失败后的冷却时间（毫秒）。 */
+        private const val ORDER_RETRY_COOLDOWN_MS = 5_000L
+        /** 同一订单在本进程内的最大激活尝试次数。 */
+        private const val MAX_ORDER_ATTEMPTS = 2
         private const val TAG = "MainActivity"
     }
 
@@ -155,6 +173,13 @@ class MainActivity : ComponentActivity() {
         var startupReady = false
         splashScreen.setKeepOnScreenCondition { !startupReady }
         super.onCreate(savedInstanceState)
+        // §12.9 M1/M2：release 启动时做完整性/反调试自检。失败 → 付费门按免费。
+        // 必须在 MembershipProvider.refresh() 之前写入，保证首帧判定一致。
+        val integrityVerdict = SecurityIntegrity.evaluate(this)
+        com.lxseek.chat.membership.MembershipRuntime.setIntegrityTrusted(integrityVerdict.trusted)
+        if (!integrityVerdict.trusted) {
+            DebugLog.w(TAG, "integrity checks failed: ${integrityVerdict.reasons}")
+        }
         handleNavigationIntent(intent)
 
         // Defensive: DebugLog.init and notification channel creation must not crash onCreate.
@@ -416,6 +441,11 @@ class MainActivity : ComponentActivity() {
      * directly from the callback anymore.
      */
     private fun handleYipayCallback(uri: Uri) {
+        // M1：回调可能晚于 onResume 兜底成功到达；此时绝不能把 Success 覆盖成 Failed。
+        if (yipayCallbackResult.value is YipayCallbackResult.Success) {
+            DebugLog.i(TAG, "late yipay callback ignored: membership already activated")
+            return
+        }
         val config = YipayConfig.DEFAULT
         val manager = YipayPaymentManager()
         val params = manager.parseCallback(uri)
@@ -464,7 +494,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // 本地校验全部通过 → 交给统一激活入口（服务器对账后激活）。
-        confirmYipayOrderAndActivate(params.outTradeNo)
+        confirmYipayOrderAndActivate(params.outTradeNo, fromDeepLink = true)
     }
 
     /**
@@ -492,26 +522,51 @@ class MainActivity : ComponentActivity() {
             store.clear()
             return
         }
-        confirmYipayOrderAndActivate(pending.outTradeNo)
+        confirmYipayOrderAndActivate(pending.outTradeNo, fromDeepLink = false)
     }
 
     /**
-     * 统一的 Yipay 激活入口（M2：幂等 + 互斥）。
+     * 统一的 Yipay 激活入口（M2/B4：按订单去重，非幂等请求不自动重试）。
      *
-     * [yipayActivationInFlight] 保证并发调用（DeepLink 回调 + onResume 兜底）
-     * 只有一个流程真正执行；激活成功后 [PendingOrderStore.clear] 消费订单，
-     * 后续重放（同订单号重复回调）在 handleYipayCallback 的存在性检查处被拒。
+     * 同一 out_trade_no 在本进程内的策略：
+     * - 同一时刻只允许一个请求在跑（DeepLink 与 onResume 竞争时只执行一个）；
+     * - 已成功 → 永不再触发；
+     * - 永久失败（无效/已用/过期/套餐变更/服务器错误）→ 不再自动触发；
+     * - 可重试失败（order_not_paid / 网络错误）→ 冷却 [ORDER_RETRY_COOLDOWN_MS]
+     *   后最多再触发一次，避免"返回 App 时支付尚未确认"导致永久卡死。
+     *
+     * 服务端订单幂等上线后，重复调用会返回当前权威状态，本去重可进一步放宽。
      * 二元制：激活成功即付费账户（Premium），无需金额→档位映射。
      */
-    private fun confirmYipayOrderAndActivate(outTradeNo: String) {
-        // M2：互斥。已有激活流程在跑则直接跳过（结果由先到的流程发布）。
-        if (!yipayActivationInFlight.compareAndSet(false, true)) {
+    private fun confirmYipayOrderAndActivate(outTradeNo: String, fromDeepLink: Boolean) {
+        val store = PendingOrderStore(this)
+        if (yipayCallbackResult.value is YipayCallbackResult.Success) {
+            store.clear()
             return
         }
-        val store = PendingOrderStore(this)
+        val state = yipayOrderAttempts.getOrPut(outTradeNo) { YipayOrderAttempt() }
+        if (state.inFlight) return
+        if (state.lastResult is ActivationResult.Success) {
+            store.clear()
+            return
+        }
+        if (state.attempts > 0) {
+            val retryable = state.lastResult is ActivationResult.OrderNotPaid ||
+                state.lastResult is ActivationResult.NetworkError
+            if (!retryable || state.attempts >= MAX_ORDER_ATTEMPTS) return
+            val elapsed = SystemClock.elapsedRealtime() - state.lastAttemptAtElapsed
+            if (elapsed < ORDER_RETRY_COOLDOWN_MS) return
+        }
+        state.inFlight = true
+        state.attempts += 1
+        state.lastAttemptAtElapsed = SystemClock.elapsedRealtime()
         if (yipayCallbackResult.value !is YipayCallbackResult.Confirming) {
             yipayCallbackResult.value = YipayCallbackResult.Confirming
         }
+        DebugLog.i(
+            TAG,
+            "yipay activation attempt #${state.attempts} for $outTradeNo (deepLink=$fromDeepLink)",
+        )
         lifecycleScope.launch {
             try {
                 // 幂等：另一条路径已经成功激活过则直接收尾。
@@ -521,6 +576,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val activationManager = ActivationManager(RemoteCloudApi(this@MainActivity), this@MainActivity)
                 val result = activationManager.activateByOrder(outTradeNo)
+                state.lastResult = result
                 if (result is ActivationResult.Success) {
                     yipayCallbackResult.value = YipayCallbackResult.Success(MembershipTier.Premium)
                     store.clear()
@@ -534,14 +590,14 @@ class MainActivity : ComponentActivity() {
                         provider.refresh()
                     }
                 } else {
-                    // Activation failed (server didn't confirm payment or network error).
-                    // Reset to Idle so the user can retry; keep the pending order for onResume retry.
+                    // 失败：保留 pending order；仅对可重试原因允许冷却后再试一次。
+                    DebugLog.w(TAG, "yipay activation not completed for $outTradeNo: $result")
                     if (yipayCallbackResult.value is YipayCallbackResult.Confirming) {
                         yipayCallbackResult.value = YipayCallbackResult.Idle
                     }
                 }
             } finally {
-                yipayActivationInFlight.set(false)
+                state.inFlight = false
             }
         }
     }
@@ -646,35 +702,86 @@ fun MainNavigation(
     val focusManager = LocalFocusManager.current
     val ratingScope = rememberCoroutineScope()
 
-    // Update dialog
+    // Update dialog（§12.11）
+    // 普通更新可"稍后"；强制更新（current < min_supported_version 或服务端 426 闸门）
+    // 不可取消、不可跳过 —— onDismissRequest 置空且不渲染"稍后"按钮。
     // 局部快照便于智能转换，避免委托属性 !! 强解
     val updateDialogData by viewModel.updateDialogData.collectAsState()
+    // 服务端版本闸门（HTTP 426 client_version_unsupported）：任何请求被拒都会置位。
+    val gateRequirement by UpdateGate.required.collectAsState()
+    LaunchedEffect(gateRequirement) {
+        val req = gateRequirement ?: return@LaunchedEffect
+        viewModel.showUpdateDialog(
+            UpdateInfo(
+                version = req.latestVersion.ifBlank { req.minVersion },
+                url = req.updateUrl,
+                body = "",
+                minSupportedVersion = req.minVersion,
+                isForced = true,
+            )
+        )
+    }
     val info = updateDialogData
     if (info != null) {
         val ctx = LocalContext.current
+        val updateScope = rememberCoroutineScope()
+        var updateBusy by remember(info) { mutableStateOf(false) }
+        var updateStatus by remember(info) { mutableStateOf<String?>(null) }
+        // 进度回调运行在 IO 线程；用主线程 Handler 回到 UI 线程更新 Compose 状态。
+        val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+        val downloadingTemplate = stringResource(R.string.about_update_downloading)
+        val permissionText = stringResource(R.string.about_update_permission_required)
+        val failedText = stringResource(R.string.about_update_failed)
+        val openPageText = stringResource(R.string.about_update_open_page)
+        val installStartedText = stringResource(R.string.about_update_install)
+        // 强制更新不渲染"稍后"按钮（dismissButton=null）；普通更新保留。
+        val dismissButtonContent: (@Composable () -> Unit)? = if (info.isForced) {
+            null
+        } else {
+            {
+                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                    Text(stringResource(R.string.about_later))
+                }
+            }
+        }
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            onDismissRequest = { viewModel.dismissUpdateDialog() },
+            onDismissRequest = { if (!info.isForced) viewModel.dismissUpdateDialog() },
             icon = { Icon(Icons.Default.Download, null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary) },
             title = {
                 Text(
-                    text = stringResource(R.string.about_update_available, info.version),
+                    text = if (info.isForced) {
+                        stringResource(R.string.about_update_required, info.version)
+                    } else {
+                        stringResource(R.string.about_update_available, info.version)
+                    },
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Column(modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     Text(
-                        stringResource(R.string.about_available_body),
+                        stringResource(
+                            if (info.isForced) R.string.about_update_required_body
+                            else R.string.about_available_body
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (info.isForced && info.minSupportedVersion.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            stringResource(R.string.about_update_min_version, info.minSupportedVersion),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (info.body.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Column {
                             // Lightweight markdown render of the release notes, kept on the
-                            // shared type scale: '## ' 鈫?bold section label, '- ' 鈫?indented
-                            // bullet, blank line 鈫?vertical gap, everything else 鈫?paragraph.
+                            // shared type scale: '## ' → bold section label, '- ' → indented
+                            // bullet, blank line → vertical gap, everything else → paragraph.
                             info.body.split("\n").forEach { line ->
                                 when {
                                     line.startsWith("## ") -> Text(
@@ -685,7 +792,7 @@ fun MainNavigation(
                                         modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)
                                     )
                                     line.startsWith("- ") -> Text(
-                                        text = "鈥? ${line.removePrefix("- ")}",
+                                        text = "• ${line.removePrefix("- ")}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(top = 3.dp, start = 2.dp)
@@ -701,19 +808,56 @@ fun MainNavigation(
                             }
                         }
                     }
+                    updateStatus?.let { status ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url)))
-                    viewModel.dismissUpdateDialog()
-                }) { Text(stringResource(R.string.about_view_release)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
-                    Text(stringResource(R.string.about_later))
+                TextButton(
+                    enabled = !updateBusy,
+                    onClick = {
+                        if (updateBusy) return@TextButton
+                        updateBusy = true
+                        updateStatus = downloadingTemplate
+                        updateScope.launch {
+                            val outcome = UpdateInstaller.startUpdate(ctx, info) { downloaded, total ->
+                                val text = if (total > 0L) {
+                                    "$downloadingTemplate ${(downloaded * 100 / total).coerceIn(0, 100)}%"
+                                } else {
+                                    downloadingTemplate
+                                }
+                                uiHandler.post { updateStatus = text }
+                            }
+                            updateBusy = false
+                            updateStatus = when (outcome) {
+                                is UpdateInstaller.Outcome.LauncherStarted -> installStartedText
+                                UpdateInstaller.Outcome.InstallPermissionRequired -> permissionText
+                                is UpdateInstaller.Outcome.OpenedUpdatePage -> openPageText
+                                is UpdateInstaller.Outcome.Failed -> failedText
+                            }
+                            // 非强制更新在成功拉起安装/商店后关闭对话框；强制更新保持
+                            // 对话框（用户必须完成更新，返回时仍会看到入口）。
+                            if (!info.isForced && outcome is UpdateInstaller.Outcome.LauncherStarted) {
+                                viewModel.dismissUpdateDialog()
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        stringResource(
+                            if (info.isForced) R.string.about_update_install
+                            else R.string.about_view_release
+                        )
+                    )
                 }
-            }
+            },
+            dismissButton = dismissButtonContent
         )
     }
 

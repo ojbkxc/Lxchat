@@ -1,0 +1,15 @@
+{
+  "note": "TEST-ONLY lxchat update manifest vector shared by Go and Kotlin tests. seedHex must never be used in production.",
+  "payload_format": "update|{product}|{version}|{min_supported_version}|{url}|{sha256}",
+  "seedHex": "b4c0ffee12d34e56f7890a1b2c3d4e5f60718293a4b5c6d7e8f90123456789ab",
+  "publicKeyB64": "aN1dhEb/s1uKdTprGcZZk24tFYDLQNznLojIAza6PhU=",
+  "manifest": {
+    "product": "lxchat",
+    "version": "1.1.2",
+    "min_supported_version": "1.1.0",
+    "url": "https://activate.lxseek.com/lxchat/update/files/lxchat-1.1.2-arm64.apk",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "payload": "update|lxchat|1.1.2|1.1.0|https://activate.lxseek.com/lxchat/update/files/lxchat-1.1.2-arm64.apk|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "sigB64": "P66ECI/OllRWnAS6nA/k3rKHrRz+BioWRbh6tzE9Z6oRhCZEV9nQ3DhCweQQVkXjxg565YaFrCFR5WBQtKuFCA=="
+}

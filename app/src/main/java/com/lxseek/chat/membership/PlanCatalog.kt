@@ -31,7 +31,10 @@ object PlanCatalog {
         val price: String,
         /** 月均价对比文案（如 "¥0.99/月"）。 */
         val perMonth: String,
-        /** 支付金额（元，字符串，不含 ¥ 符号，传支付网关）。 */
+        /** 支付金额（元，字符串，不含 ¥ 符号，传支付网关）。
+         *  **必须与服务端 `config.json` 的 `plans[].price` 逐字节一致**（如 "8.8" 而非
+         *  "8.80"）：在服务端改为数值比较之前，`activate_by_order` 仍按字符串精确匹配。
+         *  仅用于展示/比较时请用 [canonicalAmount]。 */
         val amount: String,
         /** 套餐天数（仅用于本地展示；永久套餐为 36500 天哨兵值）。 */
         val durationDays: Int,
@@ -71,7 +74,7 @@ object PlanCatalog {
         id = "yearly",
         name = "年度",
         originalPrice = "¥88",
-        price = "¥8.8",
+        price = "¥8.80",
         perMonth = "¥0.73/月",
         amount = "8.8",
         durationDays = 365,
@@ -81,7 +84,7 @@ object PlanCatalog {
         id = "lifetime",
         name = "永久",
         originalPrice = "¥198",
-        price = "¥19.8",
+        price = "¥19.80",
         perMonth = "一次买断",
         amount = "19.8",
         durationDays = 36500,
@@ -97,6 +100,18 @@ object PlanCatalog {
     fun byId(id: String): Plan = plans.firstOrNull { it.id == id } ?: monthly
 
     /**
+     * 金额十进制规范化（保留两位小数）。**仅用于展示与比较**；
+     * 不要用它替换 [Plan.amount] 下发给服务端（原因见 [Plan.amount] 注释）。
+     * 解析失败返回 null。
+     */
+    fun canonicalAmount(amount: String?): String? {
+        if (amount.isNullOrBlank()) return null
+        return runCatching {
+            BigDecimal(amount.trim()).setScale(2, RoundingMode.HALF_UP).toPlainString()
+        }.getOrNull()
+    }
+
+    /**
      * 金额比较（安全修复 H3a）：两个以"元"为单位的金额字符串是否相等，
      * 用 [BigDecimal] 按分（两位小数）比较，避免 "0.3" vs "0.30"、
      * "8.8" vs "8.80" 这类格式差异造成误判。
@@ -104,9 +119,8 @@ object PlanCatalog {
      * 解析失败的输入一律视为不相等（保守：拒绝）。
      */
     fun amountsMatch(a: String?, b: String?): Boolean {
-        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
-        val ba = runCatching { BigDecimal(a.trim()) }.getOrNull() ?: return false
-        val bb = runCatching { BigDecimal(b.trim()) }.getOrNull() ?: return false
-        return ba.setScale(2, RoundingMode.HALF_UP) == bb.setScale(2, RoundingMode.HALF_UP)
+        val ca = canonicalAmount(a) ?: return false
+        val cb = canonicalAmount(b) ?: return false
+        return ca == cb
     }
 }

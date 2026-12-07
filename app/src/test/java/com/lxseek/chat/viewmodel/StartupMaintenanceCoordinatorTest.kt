@@ -55,6 +55,43 @@ class StartupMaintenanceCoordinatorTest {
     }
 
     @Test
+    fun forcedUpdateIsPublishedEvenWhenAutoCheckDisabled() = runTest {
+        val fixture = Fixture(this, now = DAY_MS + 2L)
+        val update = UpdateInfo(
+            version = "3.0",
+            url = "https://activate.lxseek.com/lxchat/download",
+            body = "notes",
+            minSupportedVersion = "3.0",
+            isForced = true,
+        )
+        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns false
+        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+        fixture.updateResult = update
+
+        fixture.coordinator.start()
+        runCurrent()
+
+        // §12.11：强制更新必须弹出，即使关闭了"自动检查更新"。
+        assertEquals(listOf(update), fixture.updates)
+        assertEquals(listOf("current"), fixture.checkedVersions)
+    }
+
+    @Test
+    fun optionalUpdateIsSuppressedWhenAutoCheckDisabled() = runTest {
+        val fixture = Fixture(this, now = DAY_MS + 2L)
+        fixture.updateResult = UpdateInfo("3.0", "https://example.invalid", "notes")
+        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns false
+        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+
+        fixture.coordinator.start()
+        runCurrent()
+
+        // 普通可选更新仍尊重"自动检查更新"开关（只检查、不弹窗）。
+        assertEquals(listOf("current"), fixture.checkedVersions)
+        assertTrue(fixture.updates.isEmpty())
+    }
+
+    @Test
     fun uncachedReminderKeepsCountsAndExactCacheAction() = runTest {
         val fixture = Fixture(this)
         val active = EmbeddingModelConfig(
@@ -151,6 +188,9 @@ class StartupMaintenanceCoordinatorTest {
 
         init {
             coEvery { settings.sm.autoUpdateCheck.first() } returns false
+            // §12.11：即使 autoUpdateCheck=false 也会读取节流时间（强制更新检查），
+            // 默认按"刚检查过"处理，避免其余用例触发网络检查。
+            coEvery { settings.sm.lastUpdateCheckTime.first() } returns 0L
             coEvery { settings.sm.embeddingModels.first() } returns emptyList()
             coEvery { settings.sm.activeEmbeddingModelId.first() } returns ""
             coEvery { conversations.deleteOrphanedEmbeddings() } returns Unit

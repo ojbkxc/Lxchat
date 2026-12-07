@@ -1,6 +1,7 @@
 package com.lxseek.chat.membership
 
 import android.content.Context
+import com.lxseek.chat.BuildConfig
 import com.lxseek.chat.util.DebugLog
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +45,12 @@ class LocalCloudApi(
     private val ioMutex = Mutex()
 
     override suspend fun activate(code: String, deviceId: String): ActivationResult = ioMutex.withLock {
+        // 防破解：release 构建**不提供**本地 HMAC 签发能力。生产激活必须走
+        // RemoteCloudApi（服务端签发）。本地签发仅保留给 debug 构建/测试。
+        if (!BuildConfig.DEBUG) {
+            DebugLog.w(TAG, "local activation is disabled in release builds; use the remote activation server")
+            return@withLock ActivationResult.NetworkError
+        }
         val normalized = code.trim().uppercase()
 
         // 1. 格式校验：XXXX-XXXX-XXXX-XXXX
@@ -68,8 +75,8 @@ class LocalCloudApi(
         }
 
         // 4. 生成签名凭证。续费语义（M5）：当前凭证尚未过期时在剩余时长上累加，
-        //    已过期（或无凭证）则从现在起算。
-        val now = System.currentTimeMillis()
+        //    已过期（或无凭证）则从现在起算。M3：使用服务端校正后的可信时间。
+        val now = MembershipClock.now()
         val existing = readCredential()
         val base = existing?.expiryTimestamp?.takeIf { it > now } ?: now
         val expiry = base + durationDays.toLong() * MILLIS_PER_DAY
@@ -95,15 +102,29 @@ class LocalCloudApi(
     override suspend fun verify(deviceId: String): VerifyResult = ioMutex.withLock {
         val credential = readCredential() ?: return@withLock VerifyResult.NotFound
 
-        // H5：未配置 HMAC 密钥时离线验签不可用，凭据视为需联网核验。
-        if (!MembershipSecrets.isHmacSecretConfigured) {
-            MembershipSecrets.warnIfHmacNotConfigured()
-            return@withLock VerifyResult.NetworkError
-        }
-
-        // 签名验证
-        if (!SignedCredential.verify(credential, secretKey)) {
-            return@withLock VerifyResult.Invalid
+        // 签名验证（§12.3）：
+        // - v2：Ed25519，客户端只持公钥；验签失败一律无效。
+        // - v1：HMAC 共享密钥仅作存量兼容，且有编译期接受截止时间。
+        if (credential.v == LxchatV2.VERSION) {
+            if (credential.source !in LxchatV2.ALLOWED_SOURCES) {
+                return@withLock VerifyResult.Invalid
+            }
+            if (!SignedCredential.verify(credential, secretKey)) {
+                return@withLock VerifyResult.Invalid
+            }
+        } else {
+            if (MembershipClock.now() >= LxchatV2Config.LEGACY_V1_ACCEPT_UNTIL_MS) {
+                DebugLog.w(TAG, "legacy v1 credential rejected after accept-until deadline")
+                return@withLock VerifyResult.Invalid
+            }
+            // H5：未配置 HMAC 密钥时 v1 离线验签不可用，凭据视为需联网核验。
+            if (!MembershipSecrets.isHmacSecretConfigured) {
+                MembershipSecrets.warnIfHmacNotConfigured()
+                return@withLock VerifyResult.NetworkError
+            }
+            if (!SignedCredential.verify(credential, secretKey)) {
+                return@withLock VerifyResult.Invalid
+            }
         }
         // 设备匹配
         if (credential.deviceId != deviceId) {
@@ -117,18 +138,26 @@ class LocalCloudApi(
             DebugLog.w(TAG, "device fingerprint mismatch; re-activation required")
             return@withLock VerifyResult.Invalid
         }
-        // M6：时钟回拨检测。当前墙钟比上次成功验证的水位倒退超过阈值 → 不可信。
-        val now = System.currentTimeMillis()
+        // M6：时钟异常检测。M3：优先使用服务端 Date 校正后的可信时间。
+        // 未获得服务端偏移时，若设备墙钟相对上次验证水位回拨或前跳超过阈值，
+        // 本地判定不可信，返回 NetworkError（凭据需联网核验后才恢复本地信任）；
+        // 这避免"用户把时钟调快 → 已付费被误判过期 → DataStore 付费态被清空"。
+        val rawNow = System.currentTimeMillis()
+        val now = MembershipClock.now()
         val lastSeen = readLastSeenClock()
-        if (lastSeen > 0L && now < lastSeen - CLOCK_ROLLBACK_THRESHOLD_MILLIS) {
-            DebugLog.w(
-                TAG,
-                "wall clock rolled back ${(lastSeen - now) / MILLIS_PER_DAY}d; " +
-                    "online verification required",
-            )
-            return@withLock VerifyResult.NetworkError
+        if (lastSeen > 0L && !MembershipClock.hasServerOffset) {
+            val rolledBack = rawNow < lastSeen - CLOCK_ROLLBACK_THRESHOLD_MILLIS
+            val jumpedForward = now > lastSeen + CLOCK_FORWARD_THRESHOLD_MILLIS
+            if (rolledBack || jumpedForward) {
+                DebugLog.w(
+                    TAG,
+                    "wall clock anomaly (rollback=${lastSeen - rawNow}ms, " +
+                        "forward=${now - lastSeen}ms); online verification required",
+                )
+                return@withLock VerifyResult.NetworkError
+            }
         }
-        // 过期检查
+        // 过期检查（使用可信时间）
         if (now >= credential.expiryTimestamp) {
             return@withLock VerifyResult.Invalid
         }
@@ -158,9 +187,9 @@ class LocalCloudApi(
         deviceId: String,
         amount: String,
         planId: String,
-    ): PaymentOrderResult? {
-        // 本地实现不支持云端下单；调用方（设置页）会回退到 App 端构造支付 URL（需配置商户密钥）。
-        return null
+    ): PaymentOrderOutcome {
+        // 本地实现不支持云端下单；生产路径始终走 RemoteCloudApi。
+        return PaymentOrderOutcome.Failure(PaymentOrderOutcome.REASON_SERVER_ERROR)
     }
 
     // ── 持久化 helpers（均要求已持有 [ioMutex]）────────────────
@@ -218,6 +247,19 @@ class LocalCloudApi(
     companion object {
         private const val TAG = "LocalCloudApi"
 
+        /**
+         * M4（§12.3 策略 5）：把"已采用的服务端凭证"对应的设备指纹快照与
+         * 时钟水位写入本地，供后续离线校验使用。远程激活/恢复成功后调用。
+         */
+        fun recordCredentialTrustState(context: Context, nowMillis: Long = MembershipClock.now()) {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_DEVICE_FINGERPRINT, DeviceIdCard.getFullFingerprint(context))
+                .putLong(KEY_LAST_SEEN_CLOCK, nowMillis)
+                .apply()
+        }
+
         /** 来源标识：激活码激活。 */
         const val SOURCE_ACTIVATION_CODE = "activation_code"
 
@@ -235,6 +277,9 @@ class LocalCloudApi(
 
         /** M6：时钟回拨容忍阈值（1 天）。 */
         private const val CLOCK_ROLLBACK_THRESHOLD_MILLIS = 24L * 60L * 60L * 1000L
+
+        /** M3：时钟前跳容忍阈值（1 天）；超过则要求联网核验，不据此清空付费态。 */
+        private const val CLOCK_FORWARD_THRESHOLD_MILLIS = 24L * 60L * 60L * 1000L
 
         private const val PREF_NAME = "lxchat_activation"
         private const val KEY_CREDENTIAL = "credential"

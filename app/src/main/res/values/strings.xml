@@ -933,6 +933,13 @@
     <string name="membership_activate_already_used">Code already used by another device</string>
     <string name="membership_activate_expired">Activation code expired</string>
     <string name="membership_activate_network_error">Network error, please retry</string>
+    <string name="membership_activate_trial_used">Trial has already been used on this device</string>
+    <string name="membership_activate_order_not_paid">Payment not confirmed yet, please try again shortly</string>
+    <string name="membership_activate_rate_limited">Too many requests, please try again later</string>
+    <string name="membership_activate_invalid_plan">Plan information is out of date, please retry</string>
+    <string name="membership_activate_server_error">Server is busy, please try again later</string>
+    <string name="membership_activate_update_required">This version is no longer supported. Please update the app and try again.</string>
+    <string name="membership_lifetime_no_purchase">You are already a lifetime member; no further purchase is needed</string>
     <string name="membership_trial_button">Try 3 days free</string>
     <string name="membership_trial_success">Trial activated: 3 days Premium</string>
     <string name="membership_trial_failed">Trial activation failed</string>
@@ -1016,6 +1023,15 @@
     <string name="about_available_body">A new version of LxChat is available on GitHub.</string>
     <string name="about_view_release">View Release</string>
     <string name="about_later">Later</string>
+    <!-- §12.11 forced update -->
+    <string name="about_update_required">Update required: v%1$s</string>
+    <string name="about_update_required_body">This version is no longer supported. Update to continue using LxChat.</string>
+    <string name="about_update_min_version">Minimum supported version: v%1$s</string>
+    <string name="about_update_downloading">Downloading update…</string>
+    <string name="about_update_failed">Update failed. Please check your network and try again.</string>
+    <string name="about_update_install">Update now</string>
+    <string name="about_update_open_page">Opening update page…</string>
+    <string name="about_update_permission_required">Allow LxChat to install apps in system settings, then tap Update again.</string>
     <string name="rating_title">Rate LxChat</string>
     <string name="rating_star">%1$d star(s)</string>
     <string name="rating_your_name">Your Name (optional)</string>

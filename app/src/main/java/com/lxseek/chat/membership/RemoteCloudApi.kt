@@ -1,8 +1,10 @@
 package com.lxseek.chat.membership
 
 import android.content.Context
+import com.lxseek.chat.BuildConfig
 import com.lxseek.chat.api.HttpClient
 import com.lxseek.chat.util.DebugLog
+import com.lxseek.chat.util.UpdateGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -26,9 +28,9 @@ import java.io.IOException
  * - [renew]：续费（服务器在剩余时长上累加）
  * - [deviceStatus]：查询设备激活状态（卸载重装恢复用）
  *
- * 网络层用 [HttpClient.activationClient]（带证书锁定 + 10 秒超时）。
- * 凭证保存到 SharedPreferences（和 [LocalCloudApi] 用相同的 prefs），离线时可用
- * [SignedCredential.verify] 本地验证（需 HMAC 密钥已配置，见 [MembershipSecrets]）。
+ * 网络层用 [HttpClient.activationClient]（带证书锁定 + 10 秒超时，禁用代理）。
+ * 凭证保存到 SharedPreferences；v2 凭证用内置 Ed25519 公钥离线验证
+ * （[SignedCredential.verify]），v1 HMAC 仅作存量兼容（见 [LxchatV2Config]）。
  *
  * 错误语义（修复 M8）：网络故障 / 超时 / HTTP 5xx / JSON 解析失败一律映射为
  * NetworkError 类结果（可重试），绝不与"凭据无效"混淆；仅服务器明确返回
@@ -58,39 +60,37 @@ class RemoteCloudApi(
         val credential = readCredential() ?: return VerifyResult.NotFound
         val body = JSONObject().apply {
             put(KEY_DEVICE_ID, deviceId)
-            put(KEY_CREDENTIAL, JSONObject(credential.toJson()))
+            // v2 客户端发送 credential_v2；v1 仅存量兼容（服务端 #4 两者都接受）。
+            if (credential.v == LxchatV2.VERSION) {
+                put(KEY_CREDENTIAL_V2, JSONObject(credential.toV2Json()))
+            } else {
+                // v1 请求保持原有五字段（不附加 v/issuedAt），与服务端契约一致。
+                put(KEY_CREDENTIAL, JSONObject(credential.toV1Json()))
+            }
         }
         return withContext(Dispatchers.IO) {
             try {
-                val resp = doPost(PATH_VERIFY, body)
+                val resp = doPost(PATH_VERIFY, body, retryTransient = true)
                     ?: return@withContext VerifyResult.NetworkError
                 val code = resp.optInt(KEY_CODE, -1)
-                if (code != 0) return@withContext VerifyResult.Invalid
+                // 服务端 verify 的 code 恒为 0（valid 表达业务结果）；非 0 说明是
+                // 服务端/网关异常，按可重试网络错误处理，绝不据此判凭据无效。
+                if (code != 0) return@withContext VerifyResult.NetworkError
                 val valid = resp.optBoolean(KEY_VALID, false)
                 if (!valid) return@withContext VerifyResult.Invalid
 
-                var effective = credential
-                // 服务器可能返回更新后的 expire_at。
-                val expireAt = resp.optLong(KEY_EXPIRE_AT, 0L)
-                if (expireAt > 0L && expireAt != credential.expiryTimestamp) {
-                    val updated = credential.copy(expiryTimestamp = expireAt)
-                    if (MembershipSecrets.isHmacSecretConfigured) {
-                        // 修复 H1：过期时间变化后旧签名不再覆盖新字段，落盘前必须
-                        // 用共享密钥对新凭据完整重签（含 expireAt），否则下次离线
-                        // verifyLocal 必失败（自毁）。
-                        val resigned = updated.copy(
-                            signature = SignedCredential.sign(updated, MembershipSecrets.hmacSecret),
-                        )
-                        saveCredential(resigned)
-                        effective = resigned
-                    } else {
-                        // HMAC 密钥未配置（H5）：无法本地重签。不落盘半签名凭据，
-                        // 本轮会话内使用服务器确认的有效期，落盘仍保留旧凭据。
-                        MembershipSecrets.warnIfHmacNotConfigured()
-                        effective = updated
-                    }
+                // §12.3：新客户端只信 v2；没有 credential_v2 说明服务端未升级
+                // （或响应被降级），按可重试错误处理，不采用 v1。
+                if (resp.optJSONObject(KEY_CREDENTIAL_V2) == null) {
+                    DebugLog.w(TAG, "verify response has no credential_v2; server not upgraded?")
+                    return@withContext VerifyResult.NetworkError
                 }
-                VerifyResult.Valid(effective)
+                // v2 验签/设备/来源/过期/新鲜度/防重放任一失败 → 判无效，不回退 HMAC。
+                val refreshed = acceptV2Credential(resp, deviceId)
+                    ?: return@withContext VerifyResult.Invalid
+                // §12.8 T4：verify 返回的新凭证必须持久化。
+                saveCredential(refreshed)
+                VerifyResult.Valid(refreshed)
             } catch (_: IOException) {
                 VerifyResult.NetworkError
             } catch (e: Exception) {
@@ -115,12 +115,16 @@ class RemoteCloudApi(
      * 服务端生成订单 + 支付 URL，返回 `{"code":0,"payment_url":"...","out_trade_no":"..."}`。
      * [planId] 非空时传给服务端，服务端按套餐定价；为空时回退旧逻辑（仅传 amount）。
      * 二元制下无档位参数，请求仍携带 `tier="Premium"` 以兼容既有服务器协议。
+     *
+     * B3/M8：失败时读取服务端 `msg` 并映射为明确 reason（already_lifetime /
+     * invalid_plan / rate_limited / server_error / network），供 UI 显示准确提示。
+     * 下单是非幂等的（每次调用生成新订单号），因此**不做自动重试**。
      */
     override suspend fun createPaymentOrder(
         deviceId: String,
         amount: String,
         planId: String,
-    ): PaymentOrderResult? = withContext(Dispatchers.IO) {
+    ): PaymentOrderOutcome = withContext(Dispatchers.IO) {
         try {
             val body = JSONObject().apply {
                 put(KEY_DEVICE_ID, deviceId)
@@ -128,22 +132,27 @@ class RemoteCloudApi(
                 put(KEY_TIER, MembershipTier.Premium.name)
                 put(KEY_AMOUNT, amount)
             }
-            val resp = doPost(PATH_CREATE_PAYMENT, body) ?: return@withContext null
+            val resp = doPost(PATH_CREATE_PAYMENT, body, retryTransient = false)
+                ?: return@withContext PaymentOrderOutcome.Failure(PaymentOrderOutcome.REASON_NETWORK)
             val code = resp.optInt(KEY_CODE, -1)
             if (code != 0) {
-                DebugLog.w(TAG, "createPaymentOrder rejected: code=$code resp=$resp")
-                return@withContext null
+                val msg = resp.optString(KEY_MSG, "")
+                DebugLog.w(TAG, "createPaymentOrder rejected: code=$code msg=$msg")
+                return@withContext PaymentOrderOutcome.Failure(mapPaymentFailureReason(msg))
             }
             val paymentUrl = resp.optString(KEY_PAYMENT_URL, "")
             val outTradeNo = resp.optString(KEY_OUT_TRADE_NO, "")
-            if (paymentUrl.isEmpty()) null
-            else PaymentOrderResult(outTradeNo = outTradeNo, paymentUrl = paymentUrl)
-        } catch (_: IOException) {
-            // M8/M9：网络故障已由 doPost 内部重试一次，仍失败则返回 null（下单失败）。
-            null
+            if (paymentUrl.isEmpty() || outTradeNo.isEmpty()) {
+                DebugLog.e(TAG, "createPaymentOrder missing payment_url/out_trade_no: $resp")
+                return@withContext PaymentOrderOutcome.Failure(PaymentOrderOutcome.REASON_SERVER_ERROR)
+            }
+            PaymentOrderOutcome.Success(outTradeNo = outTradeNo, paymentUrl = paymentUrl)
+        } catch (e: IOException) {
+            DebugLog.e(TAG, "createPaymentOrder network failure", e)
+            PaymentOrderOutcome.Failure(PaymentOrderOutcome.REASON_NETWORK)
         } catch (e: Exception) {
             DebugLog.e(TAG, "createPaymentOrder failed", e)
-            null
+            PaymentOrderOutcome.Failure(PaymentOrderOutcome.REASON_NETWORK)
         }
     }
 
@@ -190,16 +199,18 @@ class RemoteCloudApi(
         val body = JSONObject().apply { put(KEY_DEVICE_ID, deviceId) }
         return withContext(Dispatchers.IO) {
             try {
-                val resp = doPost(PATH_DEVICE_STATUS, body)
+                val resp = doPost(PATH_DEVICE_STATUS, body, retryTransient = true)
                     ?: return@withContext DeviceStatusResult.NetworkError
                 val code = resp.optInt(KEY_CODE, -1)
-                if (code != 0) return@withContext DeviceStatusResult.Inactive
+                // 服务端 device_status 的 code 恒为 0；非 0 视为服务端异常（可重试），
+                // 不能当作 Inactive 清掉本地激活。
+                if (code != 0) return@withContext DeviceStatusResult.NetworkError
                 val active = resp.optBoolean(KEY_ACTIVE, false)
                 if (!active) return@withContext DeviceStatusResult.Inactive
-                val credJson = resp.optJSONObject(KEY_CREDENTIAL)
-                    ?: return@withContext DeviceStatusResult.Inactive
-                val credential = SignedCredential.fromJson(credJson.toString())
-                    ?: return@withContext DeviceStatusResult.Inactive
+                // §12.3：只采用服务端签发的 v2 凭证；没有/验签失败都按网络错误
+                // 处理（保留本地状态，等待服务端升级或重试），绝不采用 v1。
+                val credential = acceptV2Credential(resp, deviceId)
+                    ?: return@withContext DeviceStatusResult.NetworkError
                 val tier = resp.optString(KEY_TIER, MembershipTier.Premium.name)
                 val expireAt = resp.optLong(KEY_EXPIRE_AT, 0)
                 DeviceStatusResult.Active(credential, tier, expireAt)
@@ -215,36 +226,54 @@ class RemoteCloudApi(
     // ── 内部 helpers ─────────────────────────────────────────────
 
     /**
+     * 从响应中解析并校验 `credential_v2`（§12.2/§12.3/§12.8 T4）。
+     *
+     * 校验：v==2、设备匹配、source 白名单、未过期、`issuedAt` ±5 分钟新鲜度、
+     * Ed25519 验签、响应签名未被重复使用（防重放）。任一失败返回 null；
+     * 调用方**不得回退到 v1**。
+     */
+    private fun acceptV2Credential(resp: JSONObject, expectedDeviceId: String): SignedCredential? {
+        val obj = resp.optJSONObject(KEY_CREDENTIAL_V2) ?: return null
+        val credential = LxchatV2.parseWire(obj) ?: run {
+            DebugLog.e(TAG, "credential_v2 malformed")
+            return null
+        }
+        val now = MembershipClock.now()
+        if (!LxchatV2.acceptNetworkCredential(credential, expectedDeviceId, now)) {
+            DebugLog.e(
+                TAG,
+                "credential_v2 rejected (device/source/expiry/freshness/signature/replay)",
+            )
+            return null
+        }
+        return credential
+    }
+
+    /**
      * 通用 POST 激活端点（trial / activate_by_code / activate_by_order / renew）。
      * 响应格式：`{"code":0,"credential":{...},"expire_at":123}`
+     *
+     * B4：这些端点全部**非幂等**（服务端在旧实现里会对同一订单/同设备重复加时长），
+     * 因此不做任何自动重试；网络失败直接返回 NetworkError，由 UI/用户决定。
      */
     private suspend fun postActivation(path: String, body: JSONObject): ActivationResult =
         withContext(Dispatchers.IO) {
             try {
-                val resp = doPost(path, body) ?: return@withContext ActivationResult.NetworkError
+                val resp = doPost(path, body, retryTransient = false)
+                    ?: return@withContext ActivationResult.NetworkError
                 val code = resp.optInt(KEY_CODE, -1)
-                when (code) {
-                    0 -> {
-                        val credJson = resp.optJSONObject(KEY_CREDENTIAL)
-                            ?: return@withContext ActivationResult.InvalidCode
-                        val credential = SignedCredential.fromJson(credJson.toString())
-                            ?: return@withContext ActivationResult.InvalidCode
-                        // 校验设备 ID 匹配（防止服务器返回其他设备的凭证）
-                        val requestDeviceId = body.optString(KEY_DEVICE_ID, "")
-                        if (requestDeviceId.isNotBlank() && credential.deviceId != requestDeviceId) {
-                            DebugLog.e(TAG, "credential deviceId mismatch: expected=$requestDeviceId got=${credential.deviceId}")
-                            return@withContext ActivationResult.InvalidCode
-                        }
-                        saveCredential(credential)
-                        ActivationResult.Success(credential)
-                    }
-                    CODE_INVALID_CODE -> ActivationResult.InvalidCode
-                    CODE_ALREADY_USED -> ActivationResult.AlreadyUsed
-                    CODE_EXPIRED -> ActivationResult.Expired
-                    else -> {
-                        DebugLog.e(TAG, "activation failed: code=$code resp=$resp")
-                        ActivationResult.InvalidCode
-                    }
+                if (code == 0) {
+                    // §12.3：新客户端只采用服务端 Ed25519 v2 凭证。
+                    // 缺失/验签失败 → ServerError（不回退 HMAC v1）。
+                    val requestDeviceId = body.optString(KEY_DEVICE_ID, "")
+                    val credential = acceptV2Credential(resp, requestDeviceId)
+                        ?: return@withContext ActivationResult.ServerError("v2_credential_required")
+                    saveCredential(credential)
+                    ActivationResult.Success(credential)
+                } else {
+                    val msg = resp.optString(KEY_MSG, "")
+                    DebugLog.w(TAG, "activation failed: path=$path code=$code msg=$msg")
+                    mapActivationFailure(code, msg, resp)
                 }
             } catch (_: IOException) {
                 ActivationResult.NetworkError
@@ -255,48 +284,91 @@ class RemoteCloudApi(
         }
 
     /**
-     * 发 POST 请求，返回解析后的 JSONObject，null 表示非 2xx 或网络错误。
+     * 发 POST 请求，返回解析后的 JSONObject，null 表示网络错误/非 2xx 非 JSON。
      *
-     * M9：瞬时故障（IOException / HTTP 5xx）自动重试一次（[RETRY_DELAY_MILLIS] 间隔）；
-     * 4xx 等确定性失败不重试。
+     * §12.11：所有请求体统一附带 `client_version`（服务端版本闸门依据；旧服务端
+     * 忽略未知字段）。收到 **HTTP 426**（`msg=client_version_unsupported`）时，
+     * 解析响应并写入 [UpdateGate]，供 UI 弹出不可跳过的强制更新对话框；响应体
+     * 仍返回给调用方，由错误映射给出明确提示。任意成功响应会清除 [UpdateGate]
+     * （服务端可能已调低 min）。
+     *
+     * B4：仅 [retryTransient] = true 的**幂等**请求（verify / device_status）允许
+     * 对 IOException / HTTP 5xx 自动重试一次；激活、下单等非幂等端点必须传 false。
+     *
+     * 每个响应都会用 `Date` 头更新 [MembershipClock]，用于校正设备时钟超前。
+     * HTTP 429 也按 JSON 解析（body 为 `{"code":1,"msg":"rate_limited"}`），
+     * 以便上层给出"请求过于频繁"而不是笼统的网络错误。
      */
-    private suspend fun doPost(path: String, body: JSONObject): JSONObject? {
+    private suspend fun doPost(
+        path: String,
+        body: JSONObject,
+        retryTransient: Boolean,
+    ): JSONObject? {
         val url = baseUrl.trimEnd('/') + path
+        // §12.11：版本闸门依据（每个请求都带；服务端 require_version_after 之后
+        // 缺失版本会被视为过旧）。
+        body.put(KEY_CLIENT_VERSION, BuildConfig.VERSION_NAME)
         val request = Request.Builder()
             .url(url)
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
+        val maxAttempts = if (retryTransient) MAX_ATTEMPTS else 1
         var lastError: IOException? = null
-        for (attempt in 0 until MAX_ATTEMPTS) {
+        for (attempt in 0 until maxAttempts) {
             if (attempt > 0) delay(RETRY_DELAY_MILLIS)
             try {
                 HttpClient.activationClient.newCall(request).execute().use { response ->
+                    // 服务端/nginx 的 Date 头：用于本地过期判断的时钟校正（M3）。
+                    MembershipClock.updateFromHttpDate(response.header("Date"))
                     if (response.isSuccessful) {
                         val raw = response.body.string()
-                        return try {
+                        val parsed = try {
                             JSONObject(raw)
                         } catch (e: Exception) {
                             DebugLog.e(TAG, "invalid JSON response: $raw", e)
                             null
                         }
+                        // 成功响应说明服务端不再拒绝当前版本（min 可能已调低）。
+                        if (parsed != null) UpdateGate.clear()
+                        return parsed
                     }
-                    // M9：5xx 视为瞬时故障可重试；4xx 为确定性失败直接放弃。
-                    if (response.code >= 500 && attempt < MAX_ATTEMPTS - 1) {
+                    if (response.code == 426) {
+                        // §12.11.2 版本闸门：426 + client_version_unsupported。
+                        val raw = response.body.string()
+                        val parsed = try {
+                            JSONObject(raw)
+                        } catch (_: Exception) {
+                            JSONObject().put(KEY_CODE, 1).put(KEY_MSG, MSG_VERSION_UNSUPPORTED)
+                        }
+                        UpdateGate.requireFromJson(parsed)
+                        DebugLog.w(TAG, "HTTP 426 client_version_unsupported for $path")
+                        return parsed
+                    }
+                    if (response.code == 429) {
+                        val raw = response.body.string()
+                        return try {
+                            JSONObject(raw)
+                        } catch (_: Exception) {
+                            JSONObject().put(KEY_CODE, 1).put(KEY_MSG, "rate_limited")
+                        }
+                    }
+                    // 5xx 视为瞬时故障可重试（仅幂等请求）；4xx 为确定性失败直接放弃。
+                    if (retryTransient && response.code >= 500 && attempt < maxAttempts - 1) {
                         DebugLog.w(TAG, "HTTP ${response.code} (attempt ${attempt + 1}), retrying")
                     } else {
-                        DebugLog.e(TAG, "HTTP ${response.code}")
+                        DebugLog.e(TAG, "HTTP ${response.code} for $path")
                         return null
                     }
                 }
             } catch (e: IOException) {
                 lastError = e
-                if (attempt < MAX_ATTEMPTS - 1) {
+                if (retryTransient && attempt < maxAttempts - 1) {
                     DebugLog.w(TAG, "IO error (attempt ${attempt + 1}), retrying")
                 }
             }
         }
-        lastError?.let { DebugLog.e(TAG, "POST failed after retries", it) }
+        lastError?.let { DebugLog.e(TAG, "POST failed after retries: $path", it) }
         return null
     }
 
@@ -345,13 +417,14 @@ class RemoteCloudApi(
 
         private const val KEY_VALID = "valid"
         private const val KEY_EXPIRE_AT = "expire_at"
+        private const val KEY_MSG = "msg"
+        private const val KEY_CREDENTIAL_V2 = "credential_v2"
+        /** §12.11：所有请求携带的客户端版本号（服务端版本闸门依据）。 */
+        private const val KEY_CLIENT_VERSION = "client_version"
+        /** §12.11.2：服务端闸门拒绝时的 msg。 */
+        private const val MSG_VERSION_UNSUPPORTED = "client_version_unsupported"
 
-        // 服务器返回 code 值（与服务器端约定）
-        private const val CODE_INVALID_CODE = 1
-        private const val CODE_ALREADY_USED = 2
-        private const val CODE_EXPIRED = 3
-
-        // M9：重试策略（1 次重试 = 共 2 次尝试）
+        // M9：仅幂等请求的重试策略（1 次重试 = 共 2 次尝试）。
         private const val MAX_ATTEMPTS = 2
         private const val RETRY_DELAY_MILLIS = 500L
 

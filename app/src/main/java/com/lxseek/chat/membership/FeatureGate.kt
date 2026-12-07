@@ -112,6 +112,8 @@ class FeatureGate(
      * lapsed users and shows them an upgrade prompt.
      */
     private fun currentTier(): MembershipTier {
+        // §12.9：完整性/反调试失败时付费门一律按免费（fail-closed）。
+        if (!MembershipRuntime.isIntegrityTrusted()) return MembershipTier.Free
         val status = membershipProvider.status.value
         return if (status.isActive) status.tier else MembershipTier.Free
     }

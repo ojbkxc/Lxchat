@@ -263,11 +263,14 @@ object HttpClient {
      * - **Certificate pinning** - pins the SHA-256 hash of the server's leaf cert
      *   (or a CA in its chain). Blocks MITM proxies even if the device trusts a
      *   rogue CA. H1: the pin value comes from BuildConfig.ACTIVATION_PIN (gradle
-     *   property LXCHAT_ACTIVATION_PIN); when absent, pinning is disabled with a
-     *   WARN (fail-open) — see the lazy block below.
+     *   property LXCHAT_ACTIVATION_PIN). Release builds are **fail-closed**: a
+     *   missing pin installs an impossible pin so activation traffic is refused
+     *   instead of silently downgrading to CA-only trust. Debug builds keep the
+     *   fail-open + WARN behavior so local development still works.
      * - **Short timeouts** (10 s) - activation is a quick request/response, not a
      *   long-running stream.
-     * - **Same DNS / proxy** setup as [client] for consistency.
+     * - **No proxy** (T5): activation/payment traffic ignores system/app proxies so a
+     *   local MITM proxy cannot intercept it; pinning + Ed25519 remain the backstop.
      */
     // by lazy：H1 的 pin 日志（DebugLog.i/w）必须移出 object 的 <clinit>。
     // JVM 单测中 android.util.Log 未 mock，类初始化路径一旦调用会抛
@@ -275,38 +278,84 @@ object HttpClient {
     // （ExceptionInInitializerError），波及所有依赖它的单测。延迟到首次
     // 使用再初始化，真机行为语义不变（激活请求每个会话至多一次）。
     val activationClient: OkHttpClient by lazy {
-        // H1 修复：pin 值从 BuildConfig.ACTIVATION_PIN 注入（gradle 属性
-        // LXCHAT_ACTIVATION_PIN，见 app/build.gradle.kts），不再硬编码占位 hash——
-        // 占位 hash 叠加 pinning 开关会让激活服务器所有请求被拒（fail-closed）。
-        // 属性未配置时降级为「不校验 pin + WARN 日志」，保证默认构建 fail-open。
-        val pin = BuildConfig.ACTIVATION_PIN.trim()
-        val pinner = if (pin.isNotBlank()) {
-            DebugLog.i(
-                TAG,
-                "Activation cert pinning enabled (${pin.substringBefore('/')}/" +
-                    pin.substringAfter('/').take(8) + "…)",
-            )
-            okhttp3.CertificatePinner.Builder()
-                .add(ACTIVATION_HOST, pin)
-                .build()
-        } else {
-            DebugLog.w(
-                TAG,
-                "Activation cert pinning disabled: LXCHAT_ACTIVATION_PIN not configured. " +
-                    "To enable, pass gradle property -PLXCHAT_ACTIVATION_PIN=sha256/<BASE64=",
-            )
-            okhttp3.CertificatePinner.DEFAULT
-        }
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
-            .proxySelector(proxySelector)
-            .proxyAuthenticator(proxyAuthenticator)
+            .proxy(Proxy.NO_PROXY)
             .dns(encryptedDnsResolver())
-            .certificatePinner(pinner)
+            .certificatePinner(membershipPinner)
             .build()
     }
+
+    /**
+     * Dedicated client for the payment gateway (`pay.lxseek.com`), used by the
+     * deprecated order-status fallback. Same pinning / no-proxy rules as
+     * [activationClient].
+     */
+    val paymentClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .proxy(Proxy.NO_PROXY)
+            .dns(encryptedDnsResolver())
+            .certificatePinner(membershipPinner)
+            .build()
+    }
+
+    /**
+     * Dedicated client for update manifests / APK downloads (§12.11).
+     *
+     * Manifests and packages are served from activate.lxseek.com, so the same
+     * certificate pinner and no-proxy rule as [activationClient] apply. The read
+     * timeout is longer (60 s) because it also streams the APK payload; the
+     * Ed25519 manifest signature + SHA-256 package digest remain the backstop.
+     */
+    val updateClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .proxy(Proxy.NO_PROXY)
+            .dns(encryptedDnsResolver())
+            .certificatePinner(membershipPinner)
+            .build()
+    }
+
+    /**
+     * 会员链路证书 pinner（activate.lxseek.com + pay.lxseek.com）。
+     *
+     * - 每个域名支持**主 pin + 备份 pin**（证书轮换；§12.8 T3）。
+     * - release：任一域名无有效主 pin → 安装不可能匹配的 pin（fail-closed）。
+     * - debug：未配置的域名跳过 pin（便于本地调试），绝不用于发布。
+     */
+    private val membershipPinner: okhttp3.CertificatePinner by lazy {
+        val builder = okhttp3.CertificatePinner.Builder()
+        fun addHost(host: String, primary: String, backup: String) {
+            val pins = listOf(primary, backup)
+                .map { it.trim() }
+                .filter { it.startsWith("sha256/") && it.length > "sha256/".length }
+            if (pins.isNotEmpty()) {
+                pins.forEach { builder.add(host, it) }
+                DebugLog.i(TAG, "Certificate pinning enabled for $host (${pins.size} pin(s))")
+            } else if (BuildConfig.DEBUG) {
+                DebugLog.w(TAG, "Certificate pinning skipped for $host (debug build, no pin configured)")
+            } else {
+                DebugLog.e(
+                    TAG,
+                    "Certificate pinning MISSING for $host in release build: refusing traffic (fail-closed)",
+                )
+                builder.add(host, IMPOSSIBLE_PIN)
+            }
+        }
+        addHost(ACTIVATION_HOST, BuildConfig.ACTIVATION_PIN, BuildConfig.ACTIVATION_PIN_BACKUP)
+        addHost(PAY_HOST, BuildConfig.PAY_PIN, BuildConfig.PAY_PIN_BACKUP)
+        builder.build()
+    }
+
+    /** 32 字节全零的 SHA-256 pin：合法格式但永不匹配任何真实证书（fail-closed）。 */
+    private val IMPOSSIBLE_PIN: String = "sha256/" + "A".repeat(43) + "="
 
     /** Buffer size for streaming downloads (64 KiB chunks). */
     private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
@@ -314,8 +363,9 @@ object HttpClient {
     /** Hostname of the activation server (used for certificate pinning). */
     private const val ACTIVATION_HOST = "activate.lxseek.com"
 
-    // H1：证书 pin 改由 BuildConfig.ACTIVATION_PIN 注入；未配置时 activationClient
-    // 降级为不校验 pin（fail-open + WARN），不再需要源码内的开关常量。
+    /** Hostname of the payment gateway (used for certificate pinning). */
+    private const val PAY_HOST = "pay.lxseek.com"
+
     private const val TAG = "HttpClient"
 
     /** Custom DNS resolver installed by the app (e.g. [EncryptedDns]), or the system resolver.

@@ -136,3 +136,10 @@
 # ── JNI native methods (redemption_native + llama + proot) ─
 # Pin every native method on every class so R8 never strips the JNI link.
 -keepclassmembers class * { native <methods>; }
+
+# ── Membership v2 Ed25519 (BouncyCastle lightweight API) ──
+# Only the lightweight signer/params are used (no JCA Provider registration).
+# Keep them explicitly so R8 cannot inline/remove the verification entry points.
+-keep class org.bouncycastle.crypto.params.Ed25519PublicKeyParameters { *; }
+-keep class org.bouncycastle.crypto.signers.Ed25519Signer { *; }
+-dontwarn org.bouncycastle.**

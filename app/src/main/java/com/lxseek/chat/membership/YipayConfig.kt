@@ -37,6 +37,10 @@ data class YipayConfig(
         /**
          * Default configuration pointing at the Lxseek payment gateway.
          *
+         * pid 必须与激活服务器 `/www/wwwroot/lxchat-activate/config.json` 的
+         * `yipay_pid` 一致（当前生产值 "1000"）。历史上这里误写为 "10000"，
+         * 会导致 App 端自行构造的支付 URL / 查单落到错误商户。
+         *
          * merchantKey comes from BuildConfig (gradle property
          * `LXCHAT_YIPAY_MERCHANT_KEY` / local.properties, neither is committed);
          * blank means "not configured" — callers must check
@@ -44,7 +48,7 @@ data class YipayConfig(
          */
         val DEFAULT = YipayConfig(
             gatewayUrl = "https://pay.lxseek.com",
-            pid = "10000",
+            pid = "1000",
             merchantKey = MembershipSecrets.yipayMerchantKey,
             payType = "wxpay",
         )

@@ -76,6 +76,68 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
 
+      - name: Inject membership secrets (release gate)
+        env:
+          LXCHAT_ENFORCE_RELEASE_SECRETS: "true"
+          LXCHAT_HMAC_SECRET: ${{ secrets.LXCHAT_HMAC_SECRET }}
+          LXCHAT_ACTIVATION_PIN: ${{ secrets.LXCHAT_ACTIVATION_PIN }}
+          LXCHAT_ACTIVATION_PIN_BACKUP: ${{ secrets.LXCHAT_ACTIVATION_PIN_BACKUP }}
+          LXCHAT_PAY_PIN: ${{ secrets.LXCHAT_PAY_PIN }}
+          LXCHAT_PAY_PIN_BACKUP: ${{ secrets.LXCHAT_PAY_PIN_BACKUP }}
+          LXCHAT_EXPECTED_SIGNATURE_SHA256: ${{ secrets.LXCHAT_EXPECTED_SIGNATURE_SHA256 }}
+          LXCHAT_V2_PUBKEY_B64: ${{ secrets.LXCHAT_V2_PUBKEY_B64 }}
+          LXCHAT_UPDATE_PUBKEY_B64: ${{ secrets.LXCHAT_UPDATE_PUBKEY_B64 }}
+        run: |
+          if [ -z "$LXCHAT_HMAC_SECRET" ]; then
+            echo "::error::LXCHAT_HMAC_SECRET is not configured. It must byte-match the activation server's hmac_secret."
+            exit 1
+          fi
+          if [ -z "$LXCHAT_ACTIVATION_PIN" ]; then
+            echo "::error::LXCHAT_ACTIVATION_PIN is not configured (format: sha256/<BASE64>)."
+            exit 1
+          fi
+          if [ -z "$LXCHAT_PAY_PIN" ]; then
+            echo "::error::LXCHAT_PAY_PIN is not configured (format: sha256/<BASE64>, pin pay.lxseek.com)."
+            exit 1
+          fi
+          if [ -z "$LXCHAT_EXPECTED_SIGNATURE_SHA256" ]; then
+            echo "::error::LXCHAT_EXPECTED_SIGNATURE_SHA256 is not configured (APK signing cert SHA-256)."
+            exit 1
+          fi
+          # v2 凭证公钥 / 更新清单公钥：公钥非机密，允许源码常量或此处注入（二者其一非空）。
+          # app/build.gradle.kts 的发布门禁会再校验一次。
+          if [ -z "$LXCHAT_V2_PUBKEY_B64" ] && ! grep -qE 'PRODUCTION_PUBLIC_KEY_B64\s*=\s*"[^"]+"' app/src/main/java/com/lxseek/chat/membership/LxchatV2Config.kt; then
+            echo "::error::v2 Ed25519 public key missing (set LXCHAT_V2_PUBKEY_B64 secret or LxchatV2Config.PRODUCTION_PUBLIC_KEY_B64)."
+            exit 1
+          fi
+          if [ -z "$LXCHAT_UPDATE_PUBKEY_B64" ] && ! grep -qE 'PRODUCTION_UPDATE_PUBKEY_B64\s*=\s*"[^"]+"' app/src/main/java/com/lxseek/chat/util/UpdateConfig.kt; then
+            echo "::error::update Ed25519 public key missing (set LXCHAT_UPDATE_PUBKEY_B64 secret or UpdateConfig.PRODUCTION_UPDATE_PUBKEY_B64)."
+            exit 1
+          fi
+          # app/build.gradle.kts 读取 local.properties（该文件已被 .gitignore 覆盖）。
+          printf 'LXCHAT_HMAC_SECRET=%s\n' "$LXCHAT_HMAC_SECRET" >> local.properties
+          printf 'LXCHAT_ACTIVATION_PIN=%s\n' "$LXCHAT_ACTIVATION_PIN" >> local.properties
+          printf 'LXCHAT_PAY_PIN=%s\n' "$LXCHAT_PAY_PIN" >> local.properties
+          printf 'LXCHAT_EXPECTED_SIGNATURE_SHA256=%s\n' "$LXCHAT_EXPECTED_SIGNATURE_SHA256" >> local.properties
+          if [ -n "$LXCHAT_ACTIVATION_PIN_BACKUP" ]; then
+            printf 'LXCHAT_ACTIVATION_PIN_BACKUP=%s\n' "$LXCHAT_ACTIVATION_PIN_BACKUP" >> local.properties
+          fi
+          if [ -n "$LXCHAT_PAY_PIN_BACKUP" ]; then
+            printf 'LXCHAT_PAY_PIN_BACKUP=%s\n' "$LXCHAT_PAY_PIN_BACKUP" >> local.properties
+          fi
+          if [ -n "$LXCHAT_V2_PUBKEY_B64" ]; then
+            printf 'LXCHAT_V2_PUBKEY_B64=%s\n' "$LXCHAT_V2_PUBKEY_B64" >> local.properties
+          fi
+          if [ -n "$LXCHAT_UPDATE_PUBKEY_B64" ]; then
+            printf 'LXCHAT_UPDATE_PUBKEY_B64=%s\n' "$LXCHAT_UPDATE_PUBKEY_B64" >> local.properties
+          fi
+          echo "LXCHAT_HMAC_SECRET SHA-256 fingerprint: $(printf '%s' "$LXCHAT_HMAC_SECRET" | sha256sum | awk '{print $1}')"
+          echo "Activation pin: ${LXCHAT_ACTIVATION_PIN%%/*}/… (backup: $([ -n "$LXCHAT_ACTIVATION_PIN_BACKUP" ] && echo yes || echo no))"
+          echo "Pay pin: ${LXCHAT_PAY_PIN%%/*}/… (backup: $([ -n "$LXCHAT_PAY_PIN_BACKUP" ] && echo yes || echo no))"
+          echo "Expected APK signature SHA-256: ${LXCHAT_EXPECTED_SIGNATURE_SHA256%%,*}"
+          echo "v2 public key: $([ -n "$LXCHAT_V2_PUBKEY_B64" ] && echo injected || echo source-constant)"
+          echo "Update public key: $([ -n "$LXCHAT_UPDATE_PUBKEY_B64" ] && echo injected || echo source-constant)"
+
       - name: Build PRoot native binaries
         run: |
           chmod +x build-proot.sh
@@ -91,9 +153,13 @@ jobs:
           ./gradlew verifyKotlinFileSize
 
       - name: Build F-Droid Online Release APK (download model)
+        env:
+          LXCHAT_ENFORCE_RELEASE_SECRETS: "true"
         run: ./gradlew assembleFdroidOnlineRelease -PappVersionName=${VERSION}
 
       - name: Build F-Droid Full Release APK (bundled YAMNet model, ~16MB larger)
+        env:
+          LXCHAT_ENFORCE_RELEASE_SECRETS: "true"
         run: ./gradlew assembleFdroidFullRelease -PappVersionName=${VERSION}
 
       - name: Rename and collect APKs

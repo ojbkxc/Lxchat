@@ -111,6 +111,12 @@ class LocalMembershipProvider(
     override fun hasMembership(): Boolean = _status.value.isActive
 
     override suspend fun refresh() {
+        // §12.9 M1/M2：完整性/反调试判定失败 → 付费门按免费（fail-closed）。
+        // 这是缓解措施；服务端权威记录仍是最终兜底。
+        if (!MembershipRuntime.isIntegrityTrusted()) {
+            _status.value = MembershipStatus()
+            return
+        }
         // ── 1. DataStore 快照（显示缓存）──────────────────────────
         val tier = settingsManager.membership.tier.first()
         val expiry = settingsManager.membership.expiryTimestamp.first()
@@ -143,10 +149,14 @@ class LocalMembershipProvider(
                     // 并清除 DataStore 中的付费残留，防 UI 显示与判定不一致。
                     status = MembershipStatus()
                 }
-                is VerifyResult.NotFound,
-                is VerifyResult.NetworkError,
-                -> {
-                    // 未激活过 / 需联网核验（密钥未配置、时钟回拨）：保留 DataStore 快照。
+                is VerifyResult.NotFound -> {
+                    // 无凭证 = 未激活。清除 DataStore 中可能被直接篡改的付费残留，
+                    // 防止"只改 SharedPreferences/DataStore"绕过付费门（§12.9 M5）。
+                    status = MembershipStatus()
+                }
+                is VerifyResult.NetworkError -> {
+                    // 需联网核验（v1 无 HMAC 密钥的过渡期 / 时钟异常宽限）：
+                    // 保留 DataStore 快照，避免已付费用户因弱网/时钟被误降级。
                 }
             }
             // DataStore 与权威判定漂移时回写（reconcile），保证后续读取一致。
@@ -240,6 +250,8 @@ class LocalMembershipProvider(
             source = credential.source,
             isActive = true,
         )
+        // M4：远程激活/恢复采用服务端凭证后，补写指纹快照与时钟水位。
+        MembershipRuntime.recordCredentialApplied()
         refresh()
     }
 

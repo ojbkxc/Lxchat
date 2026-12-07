@@ -59,10 +59,9 @@ import com.lxseek.chat.membership.LocalMembershipProvider
 import com.lxseek.chat.membership.MembershipStatus
 import com.lxseek.chat.membership.MembershipTier
 import com.lxseek.chat.membership.PlanCatalog
+import com.lxseek.chat.membership.PaymentOrderOutcome
 import com.lxseek.chat.membership.PendingOrderStore
 import com.lxseek.chat.membership.RemoteCloudApi
-import com.lxseek.chat.membership.YipayConfig
-import com.lxseek.chat.membership.YipayPaymentManager
 import com.lxseek.chat.viewmodel.ChatViewModel
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -116,70 +115,66 @@ fun SettingsMembershipPage(
     // Renewal state.
     var isRenewing by remember { mutableStateOf(false) }
     var renewMessage by remember { mutableStateOf<String?>(null) }
+    // 下单请求进行中（防止双击重复创建订单 / 打开两个支付页）。
+    var isPurchasing by remember { mutableStateOf(false) }
 
     // Restore state: free user with no local credential — may be a reinstall.
     var isRestoring by remember { mutableStateOf(false) }
     var restoreMessage by remember { mutableStateOf<String?>(null) }
 
-    // 支付下单失败提示文案（复用现有字符串资源，H2 回退禁用时使用）。
-    val paymentFailedText = stringResource(R.string.membership_payment_failed)
+    /** 下单失败原因 → 用户可读文案（B3：不再把所有失败都显示成"支付失败"）。 */
+    fun paymentFailureText(reason: String): String = when (reason) {
+        PaymentOrderOutcome.REASON_ALREADY_LIFETIME ->
+            context.getString(R.string.membership_lifetime_no_purchase)
+        PaymentOrderOutcome.REASON_INVALID_PLAN ->
+            context.getString(R.string.membership_activate_invalid_plan)
+        PaymentOrderOutcome.REASON_RATE_LIMITED ->
+            context.getString(R.string.membership_activate_rate_limited)
+        PaymentOrderOutcome.REASON_UPDATE_REQUIRED ->
+            context.getString(R.string.membership_activate_update_required)
+        PaymentOrderOutcome.REASON_NETWORK ->
+            context.getString(R.string.membership_activate_network_error)
+        else -> context.getString(R.string.membership_payment_failed)
+    }
 
     /**
-     * 统一下单入口（R2 + H2）：
-     * 1) 先尝试云端下单（/api/create_payment），服务端生成订单 + 支付 URL（服务器权威定价）。
-     * 2) 失败时若已配置易支付商户密钥，回退到 App 端自行构造支付 URL（旧逻辑）。
-     *    未配置商户密钥（H2）则**禁用本地回退**（空/假密钥签名无意义且可被利用），
-     *    仅提示失败——支付确认只能依赖服务器对账路径。
-     * 二元制：所有套餐激活后都是同一档付费账户（Premium），无档位参数。
+     * 统一下单入口：只走服务端 `/api/create_payment`（服务器权威定价、pid 与服务端一致）。
+     *
+     * 已删除 App 端自行构造支付 URL 的回退路径：该路径使用的商户 pid/密钥与
+     * 服务端不一致（历史 bug），且把商户密钥放进 APK 属于额外风险。云端下单失败
+     * 时直接显示服务端返回的明确原因。
      */
     suspend fun purchasePlan(plan: PlanCatalog.Plan) {
-        val orderResult = activationManager.createPaymentOrder(
+        // M7：永久会员无需再次购买；服务端也会忽略付款，这里先拦住避免资损。
+        if (status.isLifetime) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.membership_lifetime_no_purchase),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        when (val outcome = activationManager.createPaymentOrder(
             amount = plan.amount,
             planId = plan.id,
-        )
-        if (orderResult != null) {
-            // 云端下单成功：保存 pending order，打开支付 URL。
-            PendingOrderStore(context).save(
-                PendingOrderStore.PendingOrder(
-                    outTradeNo = orderResult.outTradeNo,
-                    tier = MembershipTier.Premium,
-                    amount = plan.amount,
-                    timestamp = System.currentTimeMillis(),
-                    deviceId = activationManager.getDeviceId(),
+        )) {
+            is PaymentOrderOutcome.Success -> {
+                PendingOrderStore(context).save(
+                    PendingOrderStore.PendingOrder(
+                        outTradeNo = outcome.outTradeNo,
+                        tier = MembershipTier.Premium,
+                        amount = plan.amount,
+                        timestamp = System.currentTimeMillis(),
+                        deviceId = activationManager.getDeviceId(),
+                    )
                 )
-            )
-            Toast.makeText(context, paymentRedirecting, Toast.LENGTH_SHORT).show()
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(orderResult.paymentUrl)))
-            return
+                Toast.makeText(context, paymentRedirecting, Toast.LENGTH_SHORT).show()
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(outcome.paymentUrl)))
+            }
+            is PaymentOrderOutcome.Failure -> {
+                Toast.makeText(context, paymentFailureText(outcome.reason), Toast.LENGTH_SHORT).show()
+            }
         }
-        // 2) 回退：App 端自己构造 Yipay 支付 URL（旧逻辑，仅限已配置商户密钥）。
-        val config = YipayConfig.DEFAULT
-        if (!config.isMerchantKeyConfigured) {
-            // H2：未配置商户密钥 → 禁用本地构造（不留假钥路径），提示失败。
-            com.lxseek.chat.membership.MembershipSecrets.warnIfYipayKeyNotConfigured()
-            Toast.makeText(context, paymentFailedText, Toast.LENGTH_SHORT).show()
-            return
-        }
-        val manager = YipayPaymentManager()
-        val outTradeNo = "lxchat_${System.currentTimeMillis()}"
-        val returnUrl = "lxchat://yipay-callback"
-        val paymentUrl = manager.buildPaymentUrl(
-            config = config,
-            outTradeNo = outTradeNo,
-            amount = plan.amount,
-            returnUrl = returnUrl,
-        )
-        PendingOrderStore(context).save(
-            PendingOrderStore.PendingOrder(
-                outTradeNo = outTradeNo,
-                tier = MembershipTier.Premium,
-                amount = plan.amount,
-                timestamp = System.currentTimeMillis(),
-                deviceId = activationManager.getDeviceId(),
-            )
-        )
-        Toast.makeText(context, paymentRedirecting, Toast.LENGTH_SHORT).show()
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(paymentUrl)))
     }
 
     BackHandler { onBack() }
@@ -248,8 +243,10 @@ fun SettingsMembershipPage(
                             activationResult = result
                             if (result is ActivationResult.Success) {
                                 activationCodeInput = ""
-                                // After activation, refresh membership status so StatusCard syncs.
-                                viewModel.membership.refresh()
+                                // B2：凭证已由 RemoteCloudApi 写入 SharedPreferences；
+                                // 必须再写入 DataStore（applyCredential）并刷新，否则
+                                // 未注入 HMAC 密钥的构建会一直显示免费，直到重启。
+                                viewModel.membership.applyCredential(result.credential)
                             }
                             isActivating = false
                         }
@@ -294,11 +291,21 @@ fun SettingsMembershipPage(
                                 val result = activationManager.trial()
                                 trialMessage = when (result) {
                                     is ActivationResult.Success -> {
-                                        viewModel.membership.refresh()
+                                        // B2：与激活码路径一致，立即把凭证写入 DataStore，
+                                        // 保证无 HMAC 密钥的构建也能立刻显示付费状态。
+                                        viewModel.membership.applyCredential(result.credential)
                                         context.getString(R.string.membership_trial_success)
                                     }
                                     ActivationResult.NetworkError ->
                                         context.getString(R.string.membership_activate_network_error)
+                                    ActivationResult.TrialAlreadyUsed ->
+                                        context.getString(R.string.membership_activate_trial_used)
+                                    ActivationResult.RateLimited ->
+                                        context.getString(R.string.membership_activate_rate_limited)
+                                    is ActivationResult.UpdateRequired ->
+                                        context.getString(R.string.membership_activate_update_required)
+                                    is ActivationResult.ServerError ->
+                                        context.getString(R.string.membership_activate_server_error)
                                     else -> context.getString(R.string.membership_trial_failed)
                                 }
                                 isTrialing = false
@@ -336,9 +343,19 @@ fun SettingsMembershipPage(
             if (!status.isLifetime) {
                 item {
                     PlanSelectionSection(
-
+                        payEnabled = !isPurchasing,
                         onPaid = { plan ->
-                            scope.launch { purchasePlan(plan) }
+                            // M8：防止双击重复下单（每次 create_payment 都会生成新订单）。
+                            if (!isPurchasing) {
+                                scope.launch {
+                                    isPurchasing = true
+                                    try {
+                                        purchasePlan(plan)
+                                    } finally {
+                                        isPurchasing = false
+                                    }
+                                }
+                            }
                         },
                     )
                 }
@@ -461,7 +478,7 @@ private fun tierAccentColor(tier: MembershipTier): Color =
  */
 @Composable
 private fun PlanSelectionSection(
-
+    payEnabled: Boolean,
     onPaid: (PlanCatalog.Plan) -> Unit,
 ) {
     // 默认选中月度套餐
@@ -495,6 +512,7 @@ private fun PlanSelectionSection(
 
         Button(
             onClick = { onPaid(selectedPlan) },
+            enabled = payEnabled,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB300)),
         ) {
@@ -725,6 +743,55 @@ private fun ActivationResultFeedback(result: ActivationResult) {
         ActivationResult.Expired -> {
             Text(
                 text = stringResource(R.string.membership_activate_expired),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        ActivationResult.TrialAlreadyUsed -> {
+            Text(
+                text = stringResource(R.string.membership_activate_trial_used),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        ActivationResult.OrderNotPaid -> {
+            Text(
+                text = stringResource(R.string.membership_activate_order_not_paid),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        ActivationResult.RateLimited -> {
+            Text(
+                text = stringResource(R.string.membership_activate_rate_limited),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        ActivationResult.InvalidPlan -> {
+            Text(
+                text = stringResource(R.string.membership_activate_invalid_plan),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        ActivationResult.AlreadyLifetime -> {
+            Text(
+                text = stringResource(R.string.membership_lifetime_no_purchase),
+                color = Color(0xFF2E7D32),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        is ActivationResult.UpdateRequired -> {
+            Text(
+                text = stringResource(R.string.membership_activate_update_required),
+                color = Color(0xFFC62828),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        is ActivationResult.ServerError -> {
+            Text(
+                text = stringResource(R.string.membership_activate_server_error),
                 color = Color(0xFFC62828),
                 style = MaterialTheme.typography.bodyMedium,
             )
