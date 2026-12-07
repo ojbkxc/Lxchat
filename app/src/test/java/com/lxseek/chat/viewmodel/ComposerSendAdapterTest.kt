@@ -73,7 +73,7 @@ class ComposerSendAdapterTest {
         val events = mutableListOf<String>()
         private val dispatcher = StandardTestDispatcher(testScope.testScheduler)
         val adapter = ComposerSendAdapter(
-            send = { text, images, attachments, onAccepted ->
+            send = { text, images, attachments, _replyToJson, onAccepted ->
                 events += "send:$text:${images.joinToString()}:${attachments.joinToString { it.uri }}"
                 acceptance?.let { onAccepted(it) }
                 acceptance

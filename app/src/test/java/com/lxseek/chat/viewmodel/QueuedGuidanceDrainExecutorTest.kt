@@ -124,7 +124,6 @@ class QueuedGuidanceDrainExecutorTest {
         val conversations = mockk<ConversationRepository>()
         val settings = mockk<SettingsRepository>()
         val sm = mockk<SettingsManager>(relaxed = true)
-        every { settings.sm } returns sm
         val requestBuilder = mockk<GenerationRequestBuilder>()
         val compactController = mockk<ConversationCompactController>()
         val terminalSettlement = mockk<GenerationTerminalSettlementController>()
@@ -153,6 +152,7 @@ class QueuedGuidanceDrainExecutorTest {
         )
 
         init {
+            every { settings.sm } returns sm
             every { settings.maxContextWindow } returns MutableStateFlow(8192)
         }
     }

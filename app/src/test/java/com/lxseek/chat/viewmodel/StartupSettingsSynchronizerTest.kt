@@ -2,6 +2,7 @@ package com.lxseek.chat.viewmodel
 
 import com.lxseek.chat.api.HttpClient
 import com.lxseek.chat.data.LocalChatModelConfig
+import com.lxseek.chat.data.SettingsManager
 import com.lxseek.chat.data.repository.SettingsRepository
 import com.lxseek.chat.util.Constants
 import io.mockk.coEvery
@@ -72,19 +73,21 @@ class StartupSettingsSynchronizerTest {
     @Test
     fun localCatalogPublishesIdsAndPreservesExistingAliases() = runTest {
         val settings = mockk<SettingsRepository>()
+        val sm = mockk<SettingsManager>(relaxed = true)
+        every { settings.sm } returns sm
         val models = MutableStateFlow(listOf(localModel("one", "First")))
         every { settings.localChatModels } returns models
-        coEvery { settings.getModelAliases() } returns mapOf("Remote:model" to "Remote")
-        coEvery { settings.saveAvailableModels(any(), any()) } returns Unit
-        coEvery { settings.saveModelAliases(any()) } returns Unit
+        coEvery { sm.modelAliases.first() } returns mapOf("Remote:model" to "Remote")
+        coEvery { sm.saveAvailableModels(any(), any()) } returns Unit
+        coEvery { sm.saveModelAliases(any()) } returns Unit
         LocalModelCatalogSynchronizer(settings, backgroundScope).start()
         runCurrent()
 
         coVerify(exactly = 1) {
-            settings.saveAvailableModels(Constants.PROVIDER_LOCAL, listOf("Local:one"))
+            sm.saveAvailableModels(Constants.PROVIDER_LOCAL, listOf("Local:one"))
         }
         coVerify(exactly = 1) {
-            settings.saveModelAliases(
+            sm.saveModelAliases(
                 mapOf("Remote:model" to "Remote", "Local:one" to "First"),
             )
         }
@@ -93,11 +96,13 @@ class StartupSettingsSynchronizerTest {
     @Test
     fun aliasOnlyChangeDoesNotRewriteUnchangedModelIds() = runTest {
         val settings = mockk<SettingsRepository>()
+        val sm = mockk<SettingsManager>(relaxed = true)
+        every { settings.sm } returns sm
         val models = MutableStateFlow(listOf(localModel("one", "First")))
         every { settings.localChatModels } returns models
-        coEvery { settings.getModelAliases() } returns emptyMap()
-        coEvery { settings.saveAvailableModels(any(), any()) } returns Unit
-        coEvery { settings.saveModelAliases(any()) } returns Unit
+        coEvery { sm.modelAliases.first() } returns emptyMap()
+        coEvery { sm.saveAvailableModels(any(), any()) } returns Unit
+        coEvery { sm.saveModelAliases(any()) } returns Unit
         LocalModelCatalogSynchronizer(settings, backgroundScope).start()
         runCurrent()
 
@@ -105,13 +110,13 @@ class StartupSettingsSynchronizerTest {
         runCurrent()
 
         coVerify(exactly = 1) {
-            settings.saveAvailableModels(Constants.PROVIDER_LOCAL, listOf("Local:one"))
+            sm.saveAvailableModels(Constants.PROVIDER_LOCAL, listOf("Local:one"))
         }
         coVerify(exactly = 1) {
-            settings.saveModelAliases(mapOf("Local:one" to "First"))
+            sm.saveModelAliases(mapOf("Local:one" to "First"))
         }
         coVerify(exactly = 1) {
-            settings.saveModelAliases(mapOf("Local:one" to "Renamed"))
+            sm.saveModelAliases(mapOf("Local:one" to "Renamed"))
         }
     }
 

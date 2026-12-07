@@ -206,7 +206,6 @@ class DirectAcceptedInputEffectExecutorTest {
         val conversations = mockk<ConversationRepository>()
         val settings = mockk<SettingsRepository>()
         val sm = mockk<SettingsManager>(relaxed = true)
-        every { settings.sm } returns sm
         val graphWriter = mockk<AcceptedInputGraphWriter>()
         val requestBuilder = mockk<GenerationRequestBuilder>()
         val compactController = mockk<ConversationCompactController>()
@@ -223,6 +222,7 @@ class DirectAcceptedInputEffectExecutorTest {
         val executor: DirectAcceptedInputEffectExecutor
 
         init {
+            every { settings.sm } returns sm
             every { settings.maxContextWindow } returns MutableStateFlow(4096)
             every { settings.titleGenerationEnabled } returns MutableStateFlow(false)
             coEvery { settings.sm.incrementMessagesSent() } just Runs
