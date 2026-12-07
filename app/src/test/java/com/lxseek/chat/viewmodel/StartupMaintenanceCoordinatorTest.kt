@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -26,8 +25,8 @@ class StartupMaintenanceCoordinatorTest {
     @Test
     fun updateCheckAtExactDailyBoundaryIsNotDue() = runTest {
         val fixture = Fixture(this, now = DAY_MS + 1L)
-        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns true
-        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+        fixture.autoUpdateCheck.value = true
+        fixture.lastUpdateCheckTime.value = 1L
 
         fixture.coordinator.start()
         runCurrent()
@@ -40,8 +39,8 @@ class StartupMaintenanceCoordinatorTest {
     fun dueUpdatePersistsTimestampBeforeNetworkAndPublishesResult() = runTest {
         val fixture = Fixture(this, now = DAY_MS + 2L)
         val update = UpdateInfo("3.0", "https://example.invalid", "notes")
-        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns true
-        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+        fixture.autoUpdateCheck.value = true
+        fixture.lastUpdateCheckTime.value = 1L
         coEvery { fixture.settings.sm.saveLastUpdateCheckTime(DAY_MS + 2L) } answers {
             fixture.events += "timestamp"
         }
@@ -65,8 +64,8 @@ class StartupMaintenanceCoordinatorTest {
             minSupportedVersion = "3.0",
             isForced = true,
         )
-        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns false
-        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+        fixture.autoUpdateCheck.value = false
+        fixture.lastUpdateCheckTime.value = 1L
         fixture.updateResult = update
 
         fixture.coordinator.start()
@@ -81,8 +80,8 @@ class StartupMaintenanceCoordinatorTest {
     fun optionalUpdateIsSuppressedWhenAutoCheckDisabled() = runTest {
         val fixture = Fixture(this, now = DAY_MS + 2L)
         fixture.updateResult = UpdateInfo("3.0", "https://example.invalid", "notes")
-        coEvery { fixture.settings.sm.autoUpdateCheck.first() } returns false
-        coEvery { fixture.settings.sm.lastUpdateCheckTime.first() } returns 1L
+        fixture.autoUpdateCheck.value = false
+        fixture.lastUpdateCheckTime.value = 1L
 
         fixture.coordinator.start()
         runCurrent()
@@ -100,8 +99,8 @@ class StartupMaintenanceCoordinatorTest {
             name = "Embedding",
             type = EmbeddingModelType.REMOTE,
         )
-        coEvery { fixture.settings.sm.embeddingModels.first() } returns listOf(active)
-        coEvery { fixture.settings.sm.activeEmbeddingModelId.first() } returns active.id
+        fixture.embeddingModels.value = listOf(active)
+        fixture.activeEmbeddingModelId.value = active.id
         coEvery { fixture.conversations.getIndexableMessageCount() } returns 10
         coEvery { fixture.conversations.getEmbeddingCountByModel(active.id) } returns 3
 
@@ -121,8 +120,8 @@ class StartupMaintenanceCoordinatorTest {
             name = "Embedding",
             type = EmbeddingModelType.LOCAL,
         )
-        coEvery { fixture.settings.sm.embeddingModels.first() } returns listOf(active)
-        coEvery { fixture.settings.sm.activeEmbeddingModelId.first() } returns active.id
+        fixture.embeddingModels.value = listOf(active)
+        fixture.activeEmbeddingModelId.value = active.id
         coEvery { fixture.conversations.getIndexableMessageCount() } returns 10
         coEvery { fixture.conversations.getEmbeddingCountByModel(active.id) } returns 0
 
@@ -153,6 +152,12 @@ class StartupMaintenanceCoordinatorTest {
     ) {
         val settings = mockk<SettingsRepository>()
         val sm = mockk<SettingsManager>(relaxed = true)
+        // SettingsManager 的 Flow 属性必须用真实 StateFlow stub：relaxed mock 对
+        // Flow 返回空流，.first() 会抛 NoSuchElementException。
+        val autoUpdateCheck = MutableStateFlow(false)
+        val lastUpdateCheckTime = MutableStateFlow(0L)
+        val embeddingModels = MutableStateFlow(emptyList<EmbeddingModelConfig>())
+        val activeEmbeddingModelId = MutableStateFlow("")
         val conversations = mockk<ConversationRepository>()
         val events = mutableListOf<String>()
         val checkedVersions = mutableListOf<String>()
@@ -187,15 +192,11 @@ class StartupMaintenanceCoordinatorTest {
         )
 
         init {
-            // SettingsManager 的 Flow 属性必须显式 stub：relaxed mock 对 Flow 返回
-            // 空流，.first() 会抛 NoSuchElementException。
-            every { sm.autoUpdateCheck } returns MutableStateFlow(false)
-            // §12.11：即使 autoUpdateCheck=false 也会读取节流时间（强制更新检查），
-            // 默认按"刚检查过"处理，避免其余用例触发网络检查。
-            every { sm.lastUpdateCheckTime } returns MutableStateFlow(0L)
-            every { sm.embeddingModels } returns MutableStateFlow(emptyList())
-            every { sm.activeEmbeddingModelId } returns MutableStateFlow("")
             every { settings.sm } returns sm
+            every { sm.autoUpdateCheck } returns autoUpdateCheck
+            every { sm.lastUpdateCheckTime } returns lastUpdateCheckTime
+            every { sm.embeddingModels } returns embeddingModels
+            every { sm.activeEmbeddingModelId } returns activeEmbeddingModelId
             coEvery { conversations.deleteOrphanedEmbeddings() } returns Unit
         }
     }
