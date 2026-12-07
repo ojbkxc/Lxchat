@@ -152,7 +152,6 @@ class StartupMaintenanceCoordinatorTest {
     ) {
         val settings = mockk<SettingsRepository>()
         val sm = mockk<SettingsManager>(relaxed = true)
-        every { settings.sm } returns sm
         val conversations = mockk<ConversationRepository>()
         val events = mutableListOf<String>()
         val checkedVersions = mutableListOf<String>()
@@ -187,6 +186,7 @@ class StartupMaintenanceCoordinatorTest {
         )
 
         init {
+            every { settings.sm } returns sm
             coEvery { settings.sm.autoUpdateCheck.first() } returns false
             // §12.11：即使 autoUpdateCheck=false 也会读取节流时间（强制更新检查），
             // 默认按"刚检查过"处理，避免其余用例触发网络检查。
