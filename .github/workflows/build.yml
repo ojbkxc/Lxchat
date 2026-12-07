@@ -184,10 +184,31 @@ jobs:
           echo "Produced:"
           ls -lh dist/
 
+      # 发版终审证据：版本、签名证书指纹、APK 内 BuildConfig 常量（公钥/pin）。
+      # 输出随 dist-android artifact 一起上传，供 architect 逐字节比对。
+      - name: Collect release evidence (version / signature / embedded keys)
+        run: |
+          set -e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=$(ls dist/LxChat-v*-online.apk | head -1)
+          {
+            echo "== APK: $APK"
+            echo "== version"
+            "$BT/aapt2" dump badging "$APK" 2>/dev/null | head -2 || true
+            echo "== signing certificates (apksigner)"
+            "$BT/apksigner" verify --print-certs "$APK" 2>/dev/null || true
+            echo "== BuildConfig string constants (keys/pins)"
+            unzip -p "$APK" 'classes*.dex' | strings | \
+              grep -E '^(sha256/[A-Za-z0-9+/=]+|[A-Za-z0-9+/]{43}=)$' | sort -u || true
+          } > dist/release-evidence.txt 2>&1
+          cat dist/release-evidence.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist-android
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/release-evidence.txt
           if-no-files-found: error
 
   # ── Build the downloadable lxchat_llama.so native component ──────────────
