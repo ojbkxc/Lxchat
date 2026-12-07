@@ -14,6 +14,7 @@ import io.mockk.every
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -186,13 +187,15 @@ class StartupMaintenanceCoordinatorTest {
         )
 
         init {
-            every { settings.sm } returns sm
-            coEvery { settings.sm.autoUpdateCheck.first() } returns false
+            // SettingsManager 的 Flow 属性必须显式 stub：relaxed mock 对 Flow 返回
+            // 空流，.first() 会抛 NoSuchElementException。
+            every { sm.autoUpdateCheck } returns MutableStateFlow(false)
             // §12.11：即使 autoUpdateCheck=false 也会读取节流时间（强制更新检查），
             // 默认按"刚检查过"处理，避免其余用例触发网络检查。
-            coEvery { settings.sm.lastUpdateCheckTime.first() } returns 0L
-            coEvery { settings.sm.embeddingModels.first() } returns emptyList()
-            coEvery { settings.sm.activeEmbeddingModelId.first() } returns ""
+            every { sm.lastUpdateCheckTime } returns MutableStateFlow(0L)
+            every { sm.embeddingModels } returns MutableStateFlow(emptyList())
+            every { sm.activeEmbeddingModelId } returns MutableStateFlow("")
+            every { settings.sm } returns sm
             coEvery { conversations.deleteOrphanedEmbeddings() } returns Unit
         }
     }

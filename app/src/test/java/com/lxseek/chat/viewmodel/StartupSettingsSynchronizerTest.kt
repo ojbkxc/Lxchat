@@ -78,7 +78,7 @@ class StartupSettingsSynchronizerTest {
         every { settings.sm } returns sm
         val models = MutableStateFlow(listOf(localModel("one", "First")))
         every { settings.localChatModels } returns models
-        coEvery { sm.modelAliases.first() } returns mapOf("Remote:model" to "Remote")
+        every { sm.modelAliases } returns kotlinx.coroutines.flow.flowOf(mapOf("Remote:model" to "Remote"))
         coEvery { sm.saveAvailableModels(any(), any()) } returns Unit
         coEvery { sm.saveModelAliases(any()) } returns Unit
         LocalModelCatalogSynchronizer(settings, backgroundScope).start()
@@ -101,7 +101,7 @@ class StartupSettingsSynchronizerTest {
         every { settings.sm } returns sm
         val models = MutableStateFlow(listOf(localModel("one", "First")))
         every { settings.localChatModels } returns models
-        coEvery { sm.modelAliases.first() } returns emptyMap()
+        every { sm.modelAliases } returns kotlinx.coroutines.flow.flowOf(emptyMap())
         coEvery { sm.saveAvailableModels(any(), any()) } returns Unit
         coEvery { sm.saveModelAliases(any()) } returns Unit
         LocalModelCatalogSynchronizer(settings, backgroundScope).start()
