@@ -62,11 +62,16 @@ object UpdateInstaller {
             return@withContext openStore(context)
         }
 
-        // 2. 直装渠道：必须同时具备可信 URL 与合法 sha256，否则只打开更新页。
+        // 2. 直装渠道：URL 不可信 → 官方更新页；URL 可信但清单未提供合法 sha256
+        //    （如服务端尚未填 sha）→ 打开该可信 APK 链接由浏览器下载，仍拒绝直接安装。
         val sha256 = info.sha256.trim().lowercase(Locale.ROOT)
-        if (!UpdateConfig.isTrustedUrl(info.url) || !SHA256_HEX.matches(sha256)) {
-            DebugLog.w(TAG, "update not installable directly (untrusted url or missing sha256)")
+        if (!UpdateConfig.isTrustedUrl(info.url)) {
+            DebugLog.w(TAG, "update url untrusted; opening official update page")
             return@withContext openUpdatePage(context, UpdateConfig.DEFAULT_UPDATE_PAGE)
+        }
+        if (!SHA256_HEX.matches(sha256)) {
+            DebugLog.w(TAG, "update manifest has no valid sha256; opening trusted download url")
+            return@withContext openUpdatePage(context, info.url)
         }
 
         // 3. 下载并校验（sha256 不一致会抛异常并删除文件）。
