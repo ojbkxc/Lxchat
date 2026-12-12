@@ -7,13 +7,20 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test SQLite storage fixtures
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s server/rating/tests -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -v
 
       - uses: actions/setup-java@v4
         with:
@@ -43,17 +50,18 @@ jobs:
           ./gradlew verifyKotlinFileSize
 
       # 激活/会员相关单测（凭证 v2 / 更新清单 Ed25519 固定向量、错误映射、时钟、
-      # 启动强制更新调度）。只跑这些类：全量 testFdroidOnlineDebugUnitTest 会暴露
+      # 启动强制更新调度）及会话搜索回归。只跑这些类：全量 testFdroidOnlineDebugUnitTest 会暴露
       # 一批**本次改动之前就已漂移**的历史测试（BabyCry / InfantCry / PluginContractSnapshot /
       # PrivacySafeLogging / DataControl / GenerationApiPath / ProviderModelSync 等），
       # 它们从未在 CI 跑过；另开技术债跟踪，不在此处伪装通过。
-      - name: Unit tests (activation scope)
+      - name: Unit tests (activation and conversation search)
         run: |
           chmod +x ./gradlew
           ./gradlew testFdroidOnlineDebugUnitTest --console=plain \
             --tests 'com.lxseek.chat.membership.*' \
             --tests 'com.lxseek.chat.util.Update*' \
-            --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest'
+            --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest' \
+            --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest'
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -63,35 +71,15 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build F-Droid Debug APK
-        run: |
-          set +e
-          ./gradlew assembleFdroidOnlineDebug --console=plain > /tmp/build.log 2>&1
-          CODE=$?
-          git config user.email "ci@lxseek.chat"
-          git config user.name "LxChat CI"
-          git checkout -B ci-logs 2>/dev/null
-          mkdir -p ci-logs
-          if [ $CODE -ne 0 ]; then
-            {
-              echo "#REPORT=FAIL"
-              echo "#CI_SHA=$GITHUB_SHA"
-              echo "#CI_REF=$GITHUB_REF"
-              echo "====ERR_MARKERS===="; grep -n -E "FAILURE:|What went wrong|Execution failed for task|Caused by:|e: file:|error:|Error:|ERROR:|Could not|Cannot|not found|No such|Unresolved reference|None of the following" /tmp/build.log | head -120
-              echo "====MANIFEST_ERRORS===="; grep -n -A 14 "AndroidManifest.xml Error:" /tmp/build.log | head -120
-              echo "====FAIL_BLOCK===="; grep -n -A 40 "FAILURE: Build failed" /tmp/build.log | tail -45
-              echo "====ETASK===="; grep -n -A 10 "Execution failed for task" /tmp/build.log | head -160
-              echo "====E_DIR===="; grep -n "e: " /tmp/build.log | head -160
-              echo "====BOT===="; tail -8 /tmp/build.log
-            } > ci-logs/build-failure.txt 2>&1
-            echo "FAIL $GITHUB_SHA" > ci-logs/build-status.txt
-            echo "====FULL_BUILD_LOG_TAIL===="; tail -300 /tmp/build.log
-          else
-            echo "PASS $GITHUB_SHA" > ci-logs/build-status.txt
-          fi
-          git add -f ci-logs/
-          git commit -m "ci report $GITHUB_SHA" -q 2>/dev/null
-          git push --force origin ci-logs 2>&1 | tail -2
-          exit $CODE
+        run: bash .github/scripts/build-fdroid-debug.sh
+
+      - name: Upload debug build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lxchat-build-diagnostics
+          path: ci-logs/
+          if-no-files-found: ignore
 
       # Release 构建验证：ArtProfile / Baseline Profile 任务只在 release 构建中
       # 执行，debug 构建覆盖不到。此步骤确保 profile 任务在 AGP 升级或配置

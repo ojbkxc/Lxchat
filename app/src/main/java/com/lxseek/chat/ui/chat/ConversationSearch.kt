@@ -64,8 +64,9 @@ internal fun conversationSearchMatchRanges(
     // Pair the visible prepared-source occurrences back to persisted-source ranges so match keys
     // remain stable and hidden URL/image syntax never inflates the visible result count.
     val prepared = message.text.escapeForMarkdown()
+    if (prepared == message.text) return visibleMarkdownMatchRanges(prepared, sourceMatches)
     val preparedMatches = caseInsensitiveMatchRanges(prepared, query)
-    val visiblePrepared = visibleMarkdownMatchRanges(prepared, query).toSet()
+    val visiblePrepared = visibleMarkdownMatchRanges(prepared, preparedMatches).toSet()
     return preparedMatches.indices.mapNotNull { index ->
         preparedMatches[index]
             .takeIf(visiblePrepared::contains)
@@ -77,16 +78,33 @@ internal fun visibleMarkdownMatchRanges(
     content: String,
     query: String,
 ): List<IntRange> {
-    val matches = caseInsensitiveMatchRanges(content, query)
+    return visibleMarkdownMatchRanges(content, caseInsensitiveMatchRanges(content, query))
+}
+
+private fun visibleMarkdownMatchRanges(content: String, matches: List<IntRange>): List<IntRange> {
     if (matches.isEmpty()) return emptyList()
     val hiddenRanges = runCatching {
         val root = MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(content)
         buildList { root.collectHiddenMarkdownRanges(this) }
     }.getOrDefault(emptyList())
+    return excludeHiddenSearchMatches(matches, hiddenRanges)
+}
+
+/** Matches are emitted in ascending source order; hidden ranges need not be sorted. */
+internal fun excludeHiddenSearchMatches(
+    matches: List<IntRange>,
+    hiddenRanges: List<IntRange>,
+): List<IntRange> {
+    if (matches.isEmpty() || hiddenRanges.isEmpty()) return matches
+    val sortedHidden = hiddenRanges.sortedBy { it.first }
+    var hiddenIndex = 0
+    var hiddenEnd = -1
     return matches.filter { match ->
-        hiddenRanges.none { hidden ->
-            match.first >= hidden.first && match.last <= hidden.last
+        while (hiddenIndex < sortedHidden.size && sortedHidden[hiddenIndex].first <= match.first) {
+            hiddenEnd = maxOf(hiddenEnd, sortedHidden[hiddenIndex].last)
+            hiddenIndex++
         }
+        match.last > hiddenEnd
     }
 }
 
@@ -116,6 +134,16 @@ internal fun nearestConversationSearchMatchIndex(
 internal fun nearestVisibleConversationSearchMatchIndex(
     matches: List<ConversationSearchMatch>,
     distanceByMatchKey: Map<String, Float>,
-): Int? = matches.indices
-    .filter { index -> matches[index].key in distanceByMatchKey }
-    .minByOrNull { index -> distanceByMatchKey.getValue(matches[index].key) }
+): Int? {
+    if (distanceByMatchKey.isEmpty()) return null
+    var bestIndex: Int? = null
+    var bestDistance = Float.POSITIVE_INFINITY
+    matches.forEachIndexed { index, match ->
+        val distance = distanceByMatchKey[match.key] ?: return@forEachIndexed
+        if (bestIndex == null || distance.compareTo(bestDistance) < 0) {
+            bestIndex = index
+            bestDistance = distance
+        }
+    }
+    return bestIndex
+}

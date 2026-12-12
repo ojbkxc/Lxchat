@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import socketserver
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
@@ -17,19 +18,23 @@ MAX_COMMENT_LENGTH = 10_000
 
 
 def connect_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS ratings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
-            app TEXT DEFAULT '',
-            name TEXT DEFAULT '',
-            email TEXT DEFAULT '',
-            comment TEXT DEFAULT '',
-            created_at TEXT NOT NULL
-        )"""
-    )
-    return conn
+    return sqlite3.connect(DB_PATH)
+
+
+def initialize_db():
+    """Create the storage schema once, before accepting requests."""
+    with closing(connect_db()) as conn, conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ratings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+                app TEXT DEFAULT '',
+                name TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                comment TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )"""
+        )
 
 
 class RatingHandler(BaseHTTPRequestHandler):
@@ -78,7 +83,7 @@ class RatingHandler(BaseHTTPRequestHandler):
         comment = self._text(body.get("comment"), MAX_COMMENT_LENGTH)
 
         try:
-            with connect_db() as conn:
+            with closing(connect_db()) as conn, conn:
                 conn.execute(
                     """INSERT INTO ratings
                        (rating, app, name, email, comment, created_at)
@@ -138,7 +143,8 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
 
 
 def main():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+    initialize_db()
     server = ThreadedHTTPServer((LISTEN_ADDR, LISTEN_PORT), RatingHandler)
     server.serve_forever()
 

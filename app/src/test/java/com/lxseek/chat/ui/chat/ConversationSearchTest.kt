@@ -83,4 +83,50 @@ class ConversationSearchTest {
         assertEquals(1, matches.size)
         assertEquals(message.text.indexOf("kotlin", startIndex = 4), matches.single().start)
     }
+    @Test
+    fun hiddenRangesOnlyExcludeFullyContainedMatches() {
+        val matches = listOf(0..2, 3..5, 6..8, 9..11, 12..14, 15..17, 18..20)
+        val hidden = listOf(16..19, 2..6, 10..16, 7..12, 4..5)
+
+        assertEquals(
+            listOf(0..2, 6..8, 15..17, 18..20),
+            excludeHiddenSearchMatches(matches, hidden),
+        )
+    }
+
+    @Test
+    fun hiddenRangeSweepMatchesPreviousPredicateAcrossOverlaps() {
+        val random = kotlin.random.Random(42)
+        repeat(100) {
+            val matches = List(100) {
+                val begin = random.nextInt(300)
+                begin..begin + random.nextInt(16)
+            }.sortedBy { it.first }
+            val hidden = List(80) {
+                val begin = random.nextInt(300)
+                begin..begin + random.nextInt(20)
+            }
+            val expected = matches.filter { match ->
+                hidden.none { match.first >= it.first && match.last <= it.last }
+            }
+            assertEquals(expected, excludeHiddenSearchMatches(matches, hidden))
+        }
+    }
+
+    @Test
+    fun nearestVisibleMatchRetainsFirstResultOnDistanceTie() {
+        val matches = listOf(
+            ConversationSearchMatch("hidden", 0, 2, 0),
+            ConversationSearchMatch("first", 0, 2, 0),
+            ConversationSearchMatch("last", 0, 2, 0),
+        )
+        assertEquals(null, nearestVisibleConversationSearchMatchIndex(matches, emptyMap()))
+        assertEquals(
+            1,
+            nearestVisibleConversationSearchMatchIndex(
+                matches, mapOf(matches[1].key to 5f, matches[2].key to 5f),
+            ),
+        )
+    }
+
 }

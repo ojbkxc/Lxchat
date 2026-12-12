@@ -58,9 +58,9 @@ Shell、定时自动化、婴儿哭声监护(YAMNet)、IM 网关(iLink 微信自
 ### CI 行为(push 到 main 自动触发 `ci.yml`)
 
 1. `build-logic test` + `verifyKotlinFileSize`(行数门禁)。
-2. `assembleFdroidOnlineDebug` —— **失败时 CI 会把聚合好的错误报告提交到 `ci-logs` 分支**:
-   - 状态:`git fetch origin ci-logs && git show origin/ci-logs:ci-logs/build-status.txt`
-   - 详情:`git show origin/ci-logs:ci-logs/build-failure.txt`(已提取 `What went wrong`/
+2. `assembleFdroidOnlineDebug` —— CI 在对应 Actions 运行的 **lxchat-build-diagnostics** 附件中保存状态及失败摘要，不写入其他分支:
+   - 状态：附件中的 `build-status.txt`
+   - 失败详情：附件中的 `build-failure.txt`(已提取 `What went wrong`/
      `Unresolved reference` 等错误标记,先读这个再翻原始日志)。
 3. `assembleFdroidOnlineRelease`(验证 ArtProfile/BaselineProfile 任务在 AGP 变更后仍可用)。
 4. **完成态定义:CI 绿才算完。** push 后盯 CI,红了修根因再推,不许留红 CI 结束回合。
@@ -94,7 +94,7 @@ git tag vX.Y.Z && git push origin vX.Y.Z   # 触发 build.yml
    信息符合第 2 节格式。行数超限的文件在 push 前必须分解,不要指望 CI 报错后再拆。
 4. **push 方式**:用用户提供的 PAT 拼 URL 一次性推送(凭据见用户私有记录,不入库);
    禁止交互式凭据管理器(无人值守会永久挂起)。
-5. **CI 反馈处理**:失败先读 `ci-logs` 分支的 `build-failure.txt`(见第 3 节),修根因;
+5. **CI 反馈处理**:失败先读对应 Actions 运行的 `lxchat-build-diagnostics` 附件（见第 3 节）,修根因;
    同一修复不许盲试超过 2 次,仍红则停下报告。不跑 `--rerun-failed` 式的重复 push。
 6. **不许宣称被阻塞**:某操作不可用必须真实尝试并引用实际报错;没试过就说 "not attempted",
    不许说 "we can't"。

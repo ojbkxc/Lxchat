@@ -32,3 +32,13 @@ Copy `nginx-public.location` into the public TLS virtual host, validate the Ngin
 | `LXCHAT_RATING_PORT` | `8091` |
 
 No database, submitted record, host identity, domain, certificate, token, or credential is included.
+
+## Local checks
+
+Run from the repository root (the tests use an ephemeral loopback port and temporary SQLite database):
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s server/rating/tests -v
+```
+
+The service initializes the database once before opening its listening socket, then closes each request's SQLite connection after committing or rolling back.

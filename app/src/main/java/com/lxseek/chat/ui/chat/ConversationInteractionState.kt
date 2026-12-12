@@ -136,6 +136,9 @@ internal class ConversationInteractionState internal constructor(
         val searchMatches = remember(messagesForSearchAndSelection, searchQuery) {
             findConversationSearchMatches(messagesForSearchAndSelection, searchQuery)
         }
+        val searchMatchKeys = remember(searchMatches) {
+            searchMatches.mapTo(HashSet(searchMatches.size)) { it.key }
+        }
         val searchTurns = remember(messagesForSearchAndSelection) {
             buildMessageListTurns(messagesForSearchAndSelection)
         }
@@ -157,8 +160,7 @@ internal class ConversationInteractionState internal constructor(
             val visibleDistances = withTimeoutOrNull(250L) {
                 snapshotFlow {
                     searchMatchDistances
-                        .filterKeys { key -> searchMatches.any { it.key == key } }
-                        .toMap()
+                        .filterKeys { it in searchMatchKeys }
                 }
                     .filter { it.isNotEmpty() }
                     .debounce(32L)
