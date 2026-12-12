@@ -854,6 +854,8 @@
     <string name="search_role_model">模型</string>
     <string name="search_no_query">未提供搜索查询。</string>
     <string name="search_no_response">搜索失败：无响应</string>
+    <string name="drawer_search_loading">正在搜索会话…</string>
+    <string name="drawer_search_failed">搜索失败，请重试。</string>
     <string name="search_no_results">未找到相关结果。</string>
     <string name="search_error_format">搜索错误：%1$s</string>
 

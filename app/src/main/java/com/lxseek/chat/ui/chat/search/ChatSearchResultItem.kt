@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.lxseek.chat.R
 import com.lxseek.chat.data.local.MessageEntity
 import com.lxseek.chat.model.Participant
+import com.lxseek.chat.ui.chat.caseInsensitiveMatchRanges
 
 @Composable
 internal fun SearchResultItem(
@@ -53,36 +54,23 @@ internal fun SearchResultItem(
         Color.Transparent
     }
 
-    fun snippetAroundMatch(text: String, q: String, radius: Int = 20): String {
-        val idx = text.lowercase().indexOf(q.lowercase())
-        if (idx < 0 || text.length <= radius * 2 + q.length) return text
-        val start = (idx - radius).coerceAtLeast(0)
-        val end = (idx + q.length + radius).coerceAtMost(text.length)
-        val prefix = if (start > 0) "…" else ""
-        val suffix = if (end < text.length) "…" else ""
-        return prefix + text.substring(start, end) + suffix
-    }
-
     fun highlight(text: String): androidx.compose.ui.text.AnnotatedString {
-        if (query.isBlank()) return androidx.compose.ui.text.AnnotatedString(text)
+        val matches = caseInsensitiveMatchRanges(text, query)
+        if (matches.isEmpty()) return androidx.compose.ui.text.AnnotatedString(text)
         return buildAnnotatedString {
             var last = 0
-            val lowerText = text.lowercase()
-            val lowerQuery = query.lowercase()
-            var idx = lowerText.indexOf(lowerQuery, last)
-            while (idx >= 0) {
-                append(text.substring(last, idx))
+            for (match in matches) {
+                append(text.substring(last, match.first))
                 withStyle(
                     SpanStyle(
                         color = highlightTextColor,
                         background = highlightBgColor,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Medium
                     )
                 ) {
-                    append(text.substring(idx, idx + query.length))
+                    append(text.substring(match.first, match.last + 1))
                 }
-                last = idx + query.length
-                idx = lowerText.indexOf(lowerQuery, last)
+                last = match.last + 1
             }
             append(text.substring(last))
         }
@@ -127,7 +115,7 @@ internal fun SearchResultItem(
                 Text(
                     text = buildAnnotatedString {
                         withStyle(SpanStyle(color = textColor)) { append("$role: ") }
-                        withStyle(SpanStyle(color = textColor)) { append(highlight(snippetAroundMatch(msg.text, query))) }
+                        withStyle(SpanStyle(color = textColor)) { append(highlight(drawerSnippetAroundMatch(msg.text, query))) }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 2

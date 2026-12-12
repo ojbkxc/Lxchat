@@ -92,6 +92,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.flow.flowOf
 import com.lxseek.chat.ui.chat.search.DrawerSearchBar
+import com.lxseek.chat.ui.chat.search.DrawerSearchPhase
 import com.lxseek.chat.ui.chat.search.SearchResultItem
 import com.lxseek.chat.ui.chat.search.rememberDrawerSearchState
 import com.lxseek.chat.ui.components.clearFocusOnTap
@@ -292,12 +293,24 @@ internal fun ChatDrawerContent(
                 .clearFocusOnTap()
         ) {
 
-            val search = rememberDrawerSearchState(viewModel)
+            val (search, searchSnapshot) = rememberDrawerSearchState(viewModel)
+            val searchQuery = search.query
+            val searchGroups = remember(searchSnapshot.results) {
+                searchSnapshot.results.groupBy { it.first.conversationId }
+            }
+            val searchGroupEntries = remember(searchGroups) { searchGroups.entries.toList() }
+            val searchTitles = remember(conversations, searchGroups) {
+                if (searchGroups.isEmpty()) emptyMap() else buildMap {
+                    conversations.forEach { conversation ->
+                        if (conversation.id in searchGroups) put(conversation.id, conversation.title)
+                    }
+                }
+            }
 
-            DrawerSearchBar(query = search.query, onQueryChange = { search.query = it })
+            DrawerSearchBar(query = searchQuery, onQueryChange = { search.query = it })
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (!search.isActive) {
+            if (!searchSnapshot.isActive) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -318,23 +331,26 @@ internal fun ChatDrawerContent(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            if (search.isActive && search.results.isEmpty()) {
+            if (searchSnapshot.isActive && searchSnapshot.results.isEmpty()) {
+                val statusText = when (searchSnapshot.phase) {
+                    DrawerSearchPhase.Loading -> R.string.drawer_search_loading
+                    DrawerSearchPhase.Failed -> R.string.drawer_search_failed
+                    else -> R.string.search_no_results
+                }
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.search_no_results), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(statusText), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
             }
 
             LazyColumn(state = drawerListState, modifier = Modifier.weight(1f).verticalEdgeFade(edgeFadeDp = 40f, topWeight = stw, bottomWeight = sbw)) {
-                if (search.isActive) {
-                    val grouped = search.results.groupBy { it.first.conversationId }
-                    val titleMap = conversations.associate { it.id to it.title }
-                    items(grouped.entries.toList(), key = { it.key }) { (convId, entries) ->
+                if (searchSnapshot.isActive) {
+                    items(searchGroupEntries, key = { it.key }) { (convId, entries) ->
                         val bestScore = entries.maxOfOrNull { it.second } ?: 0f
                         SearchResultItem(
-                            title = titleMap[convId] ?: stringResource(R.string.unknown),
+                            title = searchTitles[convId] ?: stringResource(R.string.unknown),
                             messages = entries.map { it.first },
                             score = bestScore,
-                            query = search.query,
+                            query = searchQuery,
                             onClick = {
                                 viewModel.selectConversation(convId)
                                 scope.launch { drawerState.closeWithMotionPolicy(motionPolicy) }

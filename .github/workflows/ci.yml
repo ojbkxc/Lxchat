@@ -61,7 +61,8 @@ jobs:
             --tests 'com.lxseek.chat.membership.*' \
             --tests 'com.lxseek.chat.util.Update*' \
             --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest' \
-            --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest'
+            --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest' \
+            --tests 'com.lxseek.chat.ui.chat.search.DrawerSearch*Test'
 
       - uses: actions/upload-artifact@v4
         if: failure()

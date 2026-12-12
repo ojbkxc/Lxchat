@@ -789,6 +789,8 @@
     <string name="search_role_model">Model</string>
     <string name="search_no_query">No search query provided.</string>
     <string name="search_no_response">Search failed: no response</string>
+    <string name="drawer_search_loading">Searching conversations…</string>
+    <string name="drawer_search_failed">Search failed. Please try again.</string>
     <string name="search_no_results">No search results found.</string>
     <string name="search_error_format">Search error: %1$s</string>
 

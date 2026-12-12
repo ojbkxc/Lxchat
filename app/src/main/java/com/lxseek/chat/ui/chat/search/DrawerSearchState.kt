@@ -10,46 +10,82 @@ import androidx.compose.runtime.setValue
 import com.lxseek.chat.data.local.MessageEntity
 import com.lxseek.chat.util.Constants
 import com.lxseek.chat.viewmodel.ChatViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
-/**
- * State holder for the conversation-drawer search subsystem: owns the query text, the
- * debounced result set, and whether search mode is active. The debounce + actual search
- * (semantic vs. literal) run in [rememberDrawerSearchState]; the holder exposes read-only
- * results/isActive so the drawer UI only reads them.
- */
-internal class DrawerSearchState(
-    private val viewModel: ChatViewModel
+internal data class DrawerSearchRequest(val query: String, val method: String)
+
+internal enum class DrawerSearchPhase { Idle, Loading, Ready, Failed }
+
+internal data class DrawerSearchSnapshot<T>(
+    val phase: DrawerSearchPhase,
+    val results: List<T> = emptyList(),
 ) {
-    var query by mutableStateOf("")
-    var results by mutableStateOf<List<Pair<MessageEntity, Float>>>(emptyList())
-        private set
-    var isActive by mutableStateOf(false)
-        private set
+    val isActive: Boolean get() = phase != DrawerSearchPhase.Idle
+}
 
-    suspend fun runSearch(method: String) {
-        if (query.isBlank()) {
-            results = emptyList()
-            isActive = false
-        } else {
-            delay(200)
-            if (query.isNotBlank()) {
-                results = if (method == Constants.SEARCH_METHOD_RAG)
-                    viewModel.semanticSearch(query)
-                else
-                    viewModel.searchMessages(query).map { it to 0f }
-                isActive = true
-            }
+/** Each lookup owns its query and method. Results from a replaced request must never be shown. */
+internal class DrawerSearchState<T>(
+    private val lookup: suspend (DrawerSearchRequest) -> List<T>,
+) {
+    private var input by mutableStateOf("")
+    private var generation = 0L
+    private var completed by mutableStateOf<Pair<DrawerSearchRequest, DrawerSearchSnapshot<T>>?>(null)
+
+    var query: String
+        get() = input
+        set(value) {
+            if (value == input) return
+            input = value
+            generation++
+            completed = null
         }
+
+    fun snapshot(request: DrawerSearchRequest): DrawerSearchSnapshot<T> = when {
+        request.query.isBlank() -> DrawerSearchSnapshot(DrawerSearchPhase.Idle)
+        else -> completed?.takeIf { it.first == request }?.second
+            ?: DrawerSearchSnapshot(DrawerSearchPhase.Loading)
+    }
+
+    suspend fun runSearch(request: DrawerSearchRequest) {
+        if (request.query != query) return
+        val thisGeneration = ++generation
+        completed = null
+        if (request.query.isBlank()) return
+
+        delay(200)
+        if (thisGeneration != generation) return
+        val result: DrawerSearchSnapshot<T> = try {
+            DrawerSearchSnapshot(DrawerSearchPhase.Ready, lookup(request))
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            DrawerSearchSnapshot(DrawerSearchPhase.Failed)
+        }
+        currentCoroutineContext().ensureActive()
+        if (thisGeneration == generation) completed = request to result
     }
 }
 
+internal typealias DrawerSearchHit = Pair<MessageEntity, Float>
+
 @Composable
-internal fun rememberDrawerSearchState(viewModel: ChatViewModel): DrawerSearchState {
-    val state = remember(viewModel) { DrawerSearchState(viewModel) }
-    val manualSearchMethod by viewModel.settings.manualSearchMethod.collectAsState()
-    LaunchedEffect(state.query) {
-        state.runSearch(manualSearchMethod)
+internal fun rememberDrawerSearchState(
+    viewModel: ChatViewModel,
+): Pair<DrawerSearchState<DrawerSearchHit>, DrawerSearchSnapshot<DrawerSearchHit>> {
+    val state = remember(viewModel) {
+        DrawerSearchState { request ->
+            if (request.method == Constants.SEARCH_METHOD_RAG) {
+                viewModel.semanticSearch(request.query)
+            } else {
+                viewModel.searchMessages(request.query).map { it to 0f }
+            }
+        }
     }
-    return state
+    val manualSearchMethod by viewModel.settings.manualSearchMethod.collectAsState()
+    val request = DrawerSearchRequest(state.query, manualSearchMethod)
+    LaunchedEffect(state, request) { state.runSearch(request) }
+    return state to state.snapshot(request)
 }
