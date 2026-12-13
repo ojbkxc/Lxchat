@@ -10,6 +10,16 @@
     <string name="composer_stop_dictation">Stop dictation</string>
     <string name="composer_stop_reply">Stop reply</string>
     <string name="composer_waiting_attachments">Preparing attachments…</string>
+    <string name="composer_vision_enable_model">Image attached. Enable an image-capable model in Settings before sending.</string>
+    <string name="composer_vision_transcription_configured">Image transcription is enabled for this chat model.</string>
+    <string name="composer_vision_local_configured">This local model has an image projector configured.</string>
+    <string name="composer_vision_missing_projector">This local model has no image projector. Choose another model or set up its projector first.</string>
+    <string name="composer_vision_likely">This model usually accepts images. Actual support depends on the provider.</string>
+    <string name="composer_vision_unknown">Image support for the selected model is not confirmed.</string>
+    <string name="composer_vision_choose_model">Choose an image-capable model</string>
+    <string name="composer_vision_picker_hint">Suggested image models appear first. All enabled models remain selectable.</string>
+    <string name="composer_vision_badge_likely">Usually accepts images</string>
+    <string name="composer_vision_badge_local">Local image projector configured</string>
     <string name="add_attachment">Add Attachment</string>
     <string name="camera">Camera</string>
     <string name="photos">Photos</string>

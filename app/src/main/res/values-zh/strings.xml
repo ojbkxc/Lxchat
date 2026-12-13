@@ -10,6 +10,16 @@
     <string name="composer_stop_dictation">停止语音输入</string>
     <string name="composer_stop_reply">停止回复</string>
     <string name="composer_waiting_attachments">正在准备附件…</string>
+    <string name="composer_vision_enable_model">已添加图片。发送前请在设置中启用能读图的模型。</string>
+    <string name="composer_vision_transcription_configured">当前聊天模型已开启图片转述。</string>
+    <string name="composer_vision_local_configured">当前本地模型已配置视觉投影器。</string>
+    <string name="composer_vision_missing_projector">当前本地模型未配置视觉投影器。请切换模型，或先为它添加投影器。</string>
+    <string name="composer_vision_likely">此模型通常能读图，实际支持取决于服务商。</string>
+    <string name="composer_vision_unknown">当前所选模型能否读图还不确定。</string>
+    <string name="composer_vision_choose_model">选择能读图的模型</string>
+    <string name="composer_vision_picker_hint">推荐读图模型排在前面，其他已启用模型仍可选择。</string>
+    <string name="composer_vision_badge_likely">通常支持读图</string>
+    <string name="composer_vision_badge_local">已配置本地视觉投影器</string>
     <string name="add_attachment">添加附件</string>
     <string name="camera">相机</string>
     <string name="photos">照片</string>

@@ -56,6 +56,9 @@ private enum class ComposerMenu { ADD, TOOLS, CONTEXT, MODEL }
 @Composable
 internal fun ComposerToolBar(
     attachmentActions: ComposerAttachmentActions,
+    preferImageModels: Boolean,
+    localImageProjectors: Map<String, Boolean>,
+    openImagePickerRequest: Int,
     enabledModels: Set<String>,
     selectedModel: String,
     modelAliases: Map<String, String>,
@@ -100,6 +103,13 @@ internal fun ComposerToolBar(
     var modelSearchQuery by rememberSaveable { mutableStateOf("") }
     var lastModelDismissTime by remember { mutableLongStateOf(0L) }
     var lastAddDismissTime by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(openImagePickerRequest) {
+        if (openImagePickerRequest > 0 && preferImageModels) {
+            modelSearchQuery = ""
+            activeMenu = ComposerMenu.MODEL
+        }
+    }
 
     val haptics = LocalLxChatHaptics.current
     val provider = com.lxseek.chat.model.ModelId.parse(selectedModel).providerName
@@ -196,6 +206,8 @@ internal fun ComposerToolBar(
         )
         ModelPickerMenu(
             modifier = Modifier.weight(1f, fill = false),
+            preferImageModels = preferImageModels,
+            localImageProjectors = localImageProjectors,
             isActive = activeMenu == ComposerMenu.MODEL,
             onToggle = {
                 val now = System.currentTimeMillis()
@@ -231,6 +243,8 @@ internal fun ComposerToolBar(
 @Composable
 private fun ModelPickerMenu(
     modifier: Modifier = Modifier,
+    preferImageModels: Boolean,
+    localImageProjectors: Map<String, Boolean>,
     isActive: Boolean,
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
@@ -281,17 +295,20 @@ private fun ModelPickerMenu(
                     enabled = false,
                 )
             } else {
-                val sortedModels = remember(enabledModels) {
-                    enabledModels.sortedWith(
-                        compareBy(
-                            { com.lxseek.chat.model.ModelId.parse(it).providerName.lowercase() },
-                            { com.lxseek.chat.model.ModelId.parse(it).apiModelName.lowercase() },
-                        ),
+                val sortedModels = remember(enabledModels, preferImageModels, localImageProjectors) {
+                    sortComposerModels(enabledModels, preferImageModels, localImageProjectors)
+                }
+                if (preferImageModels) {
+                    Text(
+                        text = stringResource(R.string.composer_vision_picker_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.widthIn(max = 260.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
                 val searchFocusRequester = remember { FocusRequester() }
-                LaunchedEffect(isActive) {
-                    if (isActive) {
+                LaunchedEffect(isActive, preferImageModels) {
+                    if (isActive && !preferImageModels) {
                         delay(150)
                         runCatching { searchFocusRequester.requestFocus() }
                     }
@@ -339,7 +356,21 @@ private fun ModelPickerMenu(
                             text = {
                                 val parsed = com.lxseek.chat.model.ModelId.parse(model)
                                 val displayName = modelAliases[model] ?: parsed.apiModelName
-                                Text("$displayName · ${parsed.providerName}")
+                                Column {
+                                    Text("$displayName · ${parsed.providerName}")
+                                    if (preferImageModels) {
+                                        val badge = when (imageInputHint(model, localImageProjectors)) {
+                                            ImageInputHint.LIKELY -> R.string.composer_vision_badge_likely
+                                            ImageInputHint.LOCAL_PROJECTOR -> R.string.composer_vision_badge_local
+                                            else -> null
+                                        }
+                                        if (badge != null) Text(
+                                            text = stringResource(badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             },
                             onClick = { onModelSelect(model) },
                         )

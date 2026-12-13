@@ -149,12 +149,17 @@ fun ChatBottomBar(
     onSingleAsrToggle: () -> Unit = {},
     onStopSingleAsr: () -> Unit = {},
     onToast: (String) -> Unit = {},
+    localImageProjectors: Map<String, Boolean> = emptyMap(),
+    imageTranscriptionConfigured: Boolean = false,
 ) {
     val allowSpatialTransitions = LocalLxChatMotionPolicy.current.allowSpatialTransitions
     val scrollState = rememberScrollState()
     val isModelValid = selectedModel.isNotBlank() && enabledModels.contains(selectedModel)
 
     val composer = composerState
+
+    val hasPendingImage = composer.selectedAttachments.any { it.type == "image" }
+    var openImagePickerRequest by remember { mutableIntStateOf(0) }
 
     val context = LocalContext.current
     var showThinkingSheet by rememberSaveable { mutableStateOf(false) }
@@ -267,6 +272,16 @@ fun ChatBottomBar(
                     )
                 }
 
+                if (hasPendingImage) {
+                    ComposerImageModelNotice(
+                        selectedHint = if (isModelValid) imageInputHint(selectedModel, localImageProjectors)
+                            else ImageInputHint.UNKNOWN,
+                        transcriptionConfigured = imageTranscriptionConfigured && isModelValid,
+                        hasEnabledModels = enabledModels.isNotEmpty(),
+                        onChooseModel = { openImagePickerRequest++ },
+                    )
+                }
+
                 ComposerTextInput(
                     textFieldState = textFieldState,
                     scrollState = scrollState,
@@ -341,6 +356,9 @@ fun ChatBottomBar(
 
                     ComposerToolBar(
                         attachmentActions = attachmentActions,
+                        preferImageModels = hasPendingImage,
+                        localImageProjectors = localImageProjectors,
+                        openImagePickerRequest = openImagePickerRequest,
                         modifier = Modifier.weight(1f),
                         enabledModels = enabledModels,
                         selectedModel = selectedModel,

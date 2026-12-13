@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -27,6 +28,7 @@ import com.lxseek.chat.ui.chat.bottombar.ChatComposerState
 import com.lxseek.chat.ui.chat.bottombar.ConversationMention
 import com.lxseek.chat.ui.chat.bottombar.LoopStatusBackdrop
 import com.lxseek.chat.ui.common.LxChatHaptics
+import com.lxseek.chat.util.Constants
 import com.lxseek.chat.viewmodel.ChatViewModel
 import com.lxseek.chat.viewmodel.QueuedSend
 
@@ -94,6 +96,15 @@ internal fun ChatAppBottomBarSection(
 ) {
     val density = LocalDensity.current
     val conversations by viewModel.conversations.collectAsState()
+    val localChatModels by viewModel.settings.localChatModels.collectAsState()
+    val transcriptionEnabled by viewModel.settings.imageTranscriptionEnabled.collectAsState()
+    val transcriptionModels by viewModel.settings.imageTranscriptionEnabledModels.collectAsState()
+    val transcriptionModel by viewModel.settings.imageTranscriptionModel.collectAsState()
+    val localImageProjectors = remember(localChatModels) {
+        localChatModels.associate { "${Constants.PROVIDER_LOCAL}:${it.modelId}" to it.mmprojPath.isNotBlank() }
+    }
+    val imageTranscriptionConfigured = transcriptionEnabled && !transcriptionModel.isNullOrBlank() &&
+        selectedModel in transcriptionModels
     val gradientTopPaddingPx = with(density) { 20.dp.toPx() }
     val gradientWidthPx = with(density) { 40.dp.toPx() }
     val bgColor = MaterialTheme.colorScheme.background
@@ -193,6 +204,8 @@ internal fun ChatAppBottomBarSection(
                             enabledModels = enabledModels,
                             selectedModel = selectedModel,
                             modelAliases = modelAliases,
+                            localImageProjectors = localImageProjectors,
+                            imageTranscriptionConfigured = imageTranscriptionConfigured,
                             codeExecutionEnabled = codeExecutionEnabled,
                             googleSearchEnabled = googleSearchEnabled,
                             thinkingEnabled = thinkingEnabled,
