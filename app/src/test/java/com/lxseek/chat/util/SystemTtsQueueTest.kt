@@ -1,11 +1,48 @@
 package com.lxseek.chat.util
 
+import com.lxseek.chat.viewmodel.StreamingTtsSpeaker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SystemTtsQueueTest {
+    @Test
+    fun cumulativeSnapshotsKeepFenceIntactUntilItCloses() {
+        val segments = mutableListOf<String>()
+        val speaker = StreamingTtsSpeaker({ "system" }, { 1f }) { segment, _, _ ->
+            segments.add(segment)
+        }
+        val opening = "说明。```kotlin\n"
+        val inside = opening + "println(42)\n"
+        val block = "```kotlin\nprintln(42)\n```"
+
+        speaker.onStreamText("reply", opening)
+        speaker.onStreamText("reply", inside)
+        speaker.onStreamText("reply", inside)
+        assertEquals(listOf("说明。"), segments)
+
+        val complete = inside + "```\n接下来。最后"
+        speaker.onStreamText("reply", complete)
+        speaker.onStreamEnd("reply", complete)
+        assertEquals(listOf("说明。", block + "\n", "接下来。", "最后"), segments)
+        assertEquals("reply", speaker.spokeFor)
+    }
+
+    @Test
+    fun aFenceSplitAcrossUpdatesDoesNotConsumeFollowingText() {
+        val segments = mutableListOf<String>()
+        val speaker = StreamingTtsSpeaker({ "system" }, { 1f }) { segment, _, _ ->
+            segments.add(segment)
+        }
+        speaker.onStreamText("reply", "开头。``")
+        speaker.onStreamText("reply", "开头。```\ncode")
+        speaker.onStreamText("reply", "开头。```\ncode\n``")
+        assertEquals(listOf("开头。"), segments)
+        speaker.onStreamText("reply", "开头。```\ncode\n```\n结尾。")
+        assertEquals(listOf("开头。", "```\ncode\n```\n", "结尾。"), segments)
+    }
+
     @Test
     fun replacedAndDuplicateCallbacksDoNotClearCurrentPlayback() {
         val queue = SystemTtsQueue(maxPending = 4)
