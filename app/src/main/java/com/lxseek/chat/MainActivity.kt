@@ -354,7 +354,6 @@ class MainActivity : ComponentActivity() {
                                     }
                                     showOnboarding = false
                                 },
-                                isDarkTheme = isDark,
                                 viewModel = viewModel
                             )
                         }

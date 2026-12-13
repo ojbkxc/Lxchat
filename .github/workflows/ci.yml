@@ -64,6 +64,7 @@ jobs:
             --tests 'com.lxseek.chat.util.Update*' \
             --tests 'com.lxseek.chat.NotificationNavigationTest' \
             --tests 'com.lxseek.chat.SettingsOverlayHostTest' \
+            --tests 'com.lxseek.chat.ui.onboarding.OnboardingConnectionTest' \
             --tests 'com.lxseek.chat.ui.theme.MinimalColorSchemeTest' \
             --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest' \
             --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest' \
