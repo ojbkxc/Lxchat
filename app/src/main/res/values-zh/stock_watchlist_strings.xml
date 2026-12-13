@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stock_watchlist_assistant">股票助手</string>
+    <string name="stock_watchlist_back">返回</string>
+    <string name="stock_watchlist_title">自选股</string>
+    <string name="stock_watchlist_description">仅保存在本机；尚未接入行情。</string>
+    <string name="stock_watchlist_market_a">A 股</string>
+    <string name="stock_watchlist_market_hk">港股</string>
+    <string name="stock_watchlist_market_us">美股</string>
+    <string name="stock_watchlist_symbol">股票代码</string>
+    <string name="stock_watchlist_optional_label">名称（可选）</string>
+    <string name="stock_watchlist_add">加入自选</string>
+    <string name="stock_watchlist_empty">还没有自选股。请在上方选择市场并输入代码。</string>
+    <string name="stock_watchlist_invalid">代码格式不符合所选市场。</string>
+    <string name="stock_watchlist_duplicate">该市场的这只股票已在自选中。</string>
+    <string name="stock_watchlist_limit">自选已满，请移除一项后再添加。</string>
+    <string name="stock_watchlist_loading">正在载入自选…</string>
+    <string name="stock_watchlist_retry">重试</string>
+    <string name="stock_watchlist_read_error">无法打开自选，未修改已保存的内容。</string>
+    <string name="stock_watchlist_write_error">未能保存更改，请重试。</string>
+    <string name="stock_watchlist_entry">%1$s · %2$s</string>
+    <string name="stock_watchlist_remove">从自选移除%1$s %2$s</string>
+</resources>

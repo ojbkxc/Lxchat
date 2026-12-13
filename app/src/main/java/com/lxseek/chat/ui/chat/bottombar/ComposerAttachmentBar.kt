@@ -150,7 +150,7 @@ internal fun ComposerAddActions(
         },
     )
     DropdownMenuItem(
-        text = { Text(stringResource(R.string.stock_screenshot_title)) },
+        text = { Text(stringResource(R.string.stock_watchlist_assistant)) },
         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
         onClick = {
             onClose()

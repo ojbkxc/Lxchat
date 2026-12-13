@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stock_watchlist_assistant">Stock assistant</string>
+    <string name="stock_watchlist_back">Back</string>
+    <string name="stock_watchlist_title">Watchlist</string>
+    <string name="stock_watchlist_description">Saved on this device. No price feed is connected.</string>
+    <string name="stock_watchlist_market_a">A-shares</string>
+    <string name="stock_watchlist_market_hk">Hong Kong</string>
+    <string name="stock_watchlist_market_us">US</string>
+    <string name="stock_watchlist_symbol">Stock symbol</string>
+    <string name="stock_watchlist_optional_label">Name (optional)</string>
+    <string name="stock_watchlist_add">Add to watchlist</string>
+    <string name="stock_watchlist_empty">No stocks saved. Select a market and enter a symbol above.</string>
+    <string name="stock_watchlist_invalid">Enter a valid symbol for the selected market.</string>
+    <string name="stock_watchlist_duplicate">This symbol is already on your watchlist.</string>
+    <string name="stock_watchlist_limit">The watchlist is full. Remove an item before adding another.</string>
+    <string name="stock_watchlist_loading">Loading watchlist…</string>
+    <string name="stock_watchlist_retry">Try again</string>
+    <string name="stock_watchlist_read_error">Could not open the watchlist. Items were not changed.</string>
+    <string name="stock_watchlist_write_error">Could not save the change. Try again.</string>
+    <string name="stock_watchlist_entry">%1$s · %2$s</string>
+    <string name="stock_watchlist_remove">Remove %1$s %2$s from watchlist</string>
+</resources>
