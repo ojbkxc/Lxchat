@@ -78,93 +78,86 @@ private fun DynamicScheme.toColorScheme(): ColorScheme {
     )
 }
 
-/** Minimal light scheme — AURORA 青碧工作台风。
- *
- *  主色青碧 (#0E9384)，中性色偏暖灰而非冷蓝灰，页面底色几乎白，
- *  卡片与底色仅一档之差，靠 2dp 强调条与留白分区而非描边。
- *  辅色取琥珀作 tertiary，警示色为珊瑚红，整体是"仪器面板"的冷静感。 */
+/** Minimal light: white reading canvas and restrained grayscale controls. */
 fun minimalLightColorScheme(): ColorScheme = lightColorScheme(
-    primary = Color(0xFF0E9384),           // AURORA 青碧
+    primary = Color(0xFF212121),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFCCF0EA),
-    onPrimaryContainer = Color(0xFF063F39),
-    secondary = Color(0xFF4A635D),         // 暖灰绿
+    primaryContainer = Color(0xFFECECEC),
+    onPrimaryContainer = Color(0xFF171717),
+    secondary = Color(0xFF525252),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD3E8E2),
-    onSecondaryContainer = Color(0xFF1F3530),
-    tertiary = Color(0xFF8A5A00),          // 琥珀
+    secondaryContainer = Color(0xFFF0F0F0),
+    onSecondaryContainer = Color(0xFF262626),
+    tertiary = Color(0xFF444444),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFF3E1BC),
-    onTertiaryContainer = Color(0xFF4A3200),
+    tertiaryContainer = Color(0xFFEEEEEE),
+    onTertiaryContainer = Color(0xFF242424),
     error = Color(0xFFBA1A1A),
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFFDAD6),
     onErrorContainer = Color(0xFF410002),
-    background = Color(0xFFF7FAF8),        // 近白微青底
-    onBackground = Color(0xFF181D1B),
-    surface = Color(0xFFFCFDFC),           // 与背景一档之差
-    onSurface = Color(0xFF181D1B),
-    surfaceVariant = Color(0xFFDAE5E1),
-    onSurfaceVariant = Color(0xFF3F4946),
-    outline = Color(0xFF6F7976),
-    outlineVariant = Color(0xFFBEC9C5),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF171717),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF171717),
+    surfaceVariant = Color(0xFFF3F3F3),
+    onSurfaceVariant = Color(0xFF525252),
+    outline = Color(0xFF707070),
+    outlineVariant = Color(0xFFDDDDDD),
     scrim = Color(0xFF000000),
-    inverseSurface = Color(0xFF2D322F),
-    inverseOnSurface = Color(0xFFEDF2EF),
-    inversePrimary = Color(0xFF4DDAC7),
-    surfaceTint = Color(0xFF0E9384),
+    inverseSurface = Color(0xFF262626),
+    inverseOnSurface = Color(0xFFF4F4F4),
+    inversePrimary = Color(0xFFF1F1F1),
+    surfaceTint = Color(0xFF212121),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF5F9F7),
-    surfaceContainer = Color(0xFFEFF4F1),
-    surfaceContainerHigh = Color(0xFFE9EEEB),
-    surfaceContainerHighest = Color(0xFFE3E8E5),
+    surfaceContainerLow = Color(0xFFFAFAFA),
+    surfaceContainer = Color(0xFFF5F5F5),
+    surfaceContainerHigh = Color(0xFFEFEFEF),
+    surfaceContainerHighest = Color(0xFFE7E7E7),
 )
 
-/** Minimal dark scheme — 深海仪表盘风格。
- *
- *  背景墨青 (#101514)，卡片面微亮一档，主色为发光青碧，
- *  前景文字使用带青调的浅灰，整体像深夜仪表面板。 */
+/** Minimal dark: charcoal surfaces with a light primary action. */
 fun minimalDarkColorScheme(): ColorScheme = darkColorScheme(
-    primary = Color(0xFF4DDAC7),           // 发光青碧
-    onPrimary = Color(0xFF003731),
-    primaryContainer = Color(0xFF00504A),
-    onPrimaryContainer = Color(0xFF6FF7E3),
-    secondary = Color(0xFFB1CCC5),         // 浅灰绿
-    onSecondary = Color(0xFF1D352F),
-    secondaryContainer = Color(0xFF344B45),
-    onSecondaryContainer = Color(0xFFCDE8E1),
-    tertiary = Color(0xFFF0C94E),          // 暗夜琥珀
-    onTertiary = Color(0xFF3F2E00),
-    tertiaryContainer = Color(0xFF5C4300),
-    onTertiaryContainer = Color(0xFFFFE08D),
+    primary = Color(0xFFF1F1F1),
+    onPrimary = Color(0xFF171717),
+    primaryContainer = Color(0xFF383838),
+    onPrimaryContainer = Color(0xFFF4F4F4),
+    secondary = Color(0xFFC5C5C5),
+    onSecondary = Color(0xFF252525),
+    secondaryContainer = Color(0xFF363636),
+    onSecondaryContainer = Color(0xFFEDEDED),
+    tertiary = Color(0xFFD0D0D0),
+    onTertiary = Color(0xFF252525),
+    tertiaryContainer = Color(0xFF3B3B3B),
+    onTertiaryContainer = Color(0xFFF0F0F0),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A),
     onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF101514),        // 墨青背景
-    onBackground = Color(0xFFDFE4E1),
-    surface = Color(0xFF151A19),           // 卡片面微亮一档
-    onSurface = Color(0xFFDFE4E1),
-    surfaceVariant = Color(0xFF3A4542),
-    onSurfaceVariant = Color(0xFFBFC9C5),
-    outline = Color(0xFF89938F),
-    outlineVariant = Color(0xFF3F4946),
+    background = Color(0xFF212121),
+    onBackground = Color(0xFFF3F3F3),
+    surface = Color(0xFF212121),
+    onSurface = Color(0xFFF3F3F3),
+    surfaceVariant = Color(0xFF363636),
+    onSurfaceVariant = Color(0xFFC5C5C5),
+    outline = Color(0xFFA2A2A2),
+    outlineVariant = Color(0xFF474747),
     scrim = Color(0xFF000000),
-    inverseSurface = Color(0xFFDFE4E1),
-    inverseOnSurface = Color(0xFF151A19),
-    inversePrimary = Color(0xFF0E9384),
-    surfaceTint = Color(0xFF4DDAC7),
-    surfaceContainerLowest = Color(0xFF0A0F0E),
-    surfaceContainerLow = Color(0xFF121716),
-    surfaceContainer = Color(0xFF181D1B),
-    surfaceContainerHigh = Color(0xFF212625),
-    surfaceContainerHighest = Color(0xFF2B312F),
+    inverseSurface = Color(0xFFEDEDED),
+    inverseOnSurface = Color(0xFF212121),
+    inversePrimary = Color(0xFF212121),
+    surfaceTint = Color(0xFFF1F1F1),
+    surfaceContainerLowest = Color(0xFF171717),
+    surfaceContainerLow = Color(0xFF242424),
+    surfaceContainer = Color(0xFF2A2A2A),
+    surfaceContainerHigh = Color(0xFF303030),
+    surfaceContainerHighest = Color(0xFF383838),
 )
 
 /** AMOLED true-black color scheme — 纯黑 AMOLED 省电方案。
  *
  *  背景与卡片面保持纯黑 (#000000 / #0A0A0A) 以让 OLED 像素彻底断电，
- *  其余配色与 minimalDarkColorScheme 保持一致（深海仪表盘青碧），
+ *  保留独立的青碧 AMOLED 主题与配色，
  *  兼顾夜间护眼与 AMOLED 续航。 */
 fun amoledDarkColorScheme(): ColorScheme = darkColorScheme(
     primary = Color(0xFF4DDAC7),           // 发光青碧（与 dark 一致）

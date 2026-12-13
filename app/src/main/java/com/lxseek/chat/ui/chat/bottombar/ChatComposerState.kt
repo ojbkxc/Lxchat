@@ -320,9 +320,8 @@ class ChatComposerState(
             videoExtractionJobs[removed.uri]?.cancel()
             videoExtractionJobs.remove(removed.uri)
         }
-        val uriStr = removed.uri
         selectedAttachments = selectedAttachments.toMutableList().also { it.removeAt(index) }
-        processingStates = processingStates - uriStr
+        processingStates = processingStates - attachmentProcessingKey(removed)
         val ownerConversationId = draftOwnerConversationId
         if (ownerConversationId == null) {
             // A new-chat attachment has never entered a persisted draft. It is still unique to
@@ -430,13 +429,11 @@ class ChatComposerState(
             )
         }
         selectedAttachments = selectedAttachments + newAttachments
-        for (uriObj in uris) {
-            val uriStr = uriObj.toString()
-            processingStates = processingStates + (uriStr to 0f)
-            // Launch on the scope's Main dispatcher: copyToPrivate hops to IO internally, so every
-            // read-modify-write of the snapshot lists below runs main-confined. Launching the whole
-            // block on IO made N parallel completions race each other's list assignment (lost
-            // update → a localPath silently reverted to null → attachment dropped at send).
+        for ((uriObj, pick) in uris.zip(newAttachments)) {
+            val processingKey = attachmentProcessingKey(pick)
+            processingStates = processingStates + (processingKey to 0f)
+            // Both the UI row and the async copy belong to the pick, not its source URI:
+            // the same source can be attached twice or removed and picked again mid-copy.
             scope.launch {
                 val mimeType = withContext(Dispatchers.IO) {
                     try {
@@ -446,23 +443,21 @@ class ChatComposerState(
                     }
                 }
                 val localPath = copyToPrivate(uriObj, "img")
-                if (localPath != null) {
-                    selectedAttachments = selectedAttachments.map { a ->
-                        if (a.uri == uriStr) {
-                            a.copy(localPath = localPath, mimeType = mimeType)
-                        } else {
-                            a
-                        }
+                val updated = completePendingAttachmentCopy(
+                    selectedAttachments, pick, localPath, mimeType,
+                )
+                if (updated != null) {
+                    selectedAttachments = updated
+                    if (localPath == null) {
+                        rejectedMessage = context.getString(
+                            com.lxseek.chat.R.string.attachment_copy_failed_image,
+                        )
                     }
-                } else {
-                    // Copy failed -- remove the attachment and show rejection
-                    val idx = selectedAttachments.indexOfFirst { it.uri == uriStr }
-                    if (idx >= 0) {
-                        selectedAttachments = selectedAttachments.toMutableList().also { it.removeAt(idx) }
-                    }
-                    rejectedMessage = context.getString(com.lxseek.chat.R.string.attachment_copy_failed_image)
+                } else if (localPath != null) {
+                    // A removed row must not acquire (or leak) its just-created private file.
+                    deleteFilesAsync(listOf(localPath))
                 }
-                processingStates = processingStates - uriStr
+                processingStates = processingStates - processingKey
             }
         }
     }
@@ -571,31 +566,25 @@ class ChatComposerState(
                 // Copy generic files to app-private storage immediately. Main-confined mutations
                 // prevent parallel completions from losing another attachment's localPath.
                 for ((uri, attachment) in fileCopySources) {
-                    val uriStr = uri.toString()
+                    val key = attachmentProcessingKey(attachment)
                     val ext = attachment.fileName?.substringAfterLast('.', "bin") ?: "bin"
-                    processingStates = processingStates + (uriStr to 0f)
+                    processingStates = processingStates + (key to 0f)
                     scope.launch {
                         val localPath = copyToPrivate(uri, ext)
-                        if (localPath != null) {
-                            selectedAttachments = selectedAttachments.map { current ->
-                                if (current.uri == uriStr) {
-                                    current.copy(localPath = localPath)
-                                } else {
-                                    current
-                                }
+                        val updated = completePendingAttachmentCopy(
+                            selectedAttachments, attachment, localPath,
+                        )
+                        if (updated != null) {
+                            selectedAttachments = updated
+                            if (localPath == null) {
+                                rejectedMessage = context.getString(
+                                    com.lxseek.chat.R.string.attachment_copy_failed_file,
+                                )
                             }
-                        } else {
-                            val idx = selectedAttachments.indexOfFirst { it.uri == uriStr }
-                            if (idx >= 0) {
-                                selectedAttachments = selectedAttachments
-                                    .toMutableList()
-                                    .also { it.removeAt(idx) }
-                            }
-                            rejectedMessage = context.getString(
-                                com.lxseek.chat.R.string.attachment_copy_failed_file
-                            )
+                        } else if (localPath != null) {
+                            deleteFilesAsync(listOf(localPath))
                         }
-                        processingStates = processingStates - uriStr
+                        processingStates = processingStates - key
                     }
                 }
             }

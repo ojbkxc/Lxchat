@@ -50,19 +50,23 @@ jobs:
           ./gradlew verifyKotlinFileSize
 
       # 激活/会员相关单测（凭证 v2 / 更新清单 Ed25519 固定向量、错误映射、时钟、
-      # 启动强制更新调度）及会话搜索回归。只跑这些类：全量 testFdroidOnlineDebugUnitTest 会暴露
+      # 启动强制更新调度）、会话搜索及通知导航/低动态交互回归。只跑这些类：全量 testFdroidOnlineDebugUnitTest 会暴露
       # 一批**本次改动之前就已漂移**的历史测试（BabyCry / InfantCry / PluginContractSnapshot /
       # PrivacySafeLogging / DataControl / GenerationApiPath / ProviderModelSync 等），
       # 它们从未在 CI 跑过；另开技术债跟踪，不在此处伪装通过。
-      - name: Unit tests (activation and conversation search)
+      - name: Unit tests (activation, conversation, and navigation)
         run: |
           chmod +x ./gradlew
           ./gradlew testFdroidOnlineDebugUnitTest --console=plain \
             --tests 'com.lxseek.chat.membership.*' \
             --tests 'com.lxseek.chat.util.Update*' \
+            --tests 'com.lxseek.chat.NotificationNavigationTest' \
+            --tests 'com.lxseek.chat.SettingsOverlayHostTest' \
+            --tests 'com.lxseek.chat.ui.theme.MinimalColorSchemeTest' \
             --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest' \
             --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest' \
-            --tests 'com.lxseek.chat.ui.chat.search.DrawerSearch*Test'
+            --tests 'com.lxseek.chat.ui.chat.search.DrawerSearch*Test' \
+            --tests 'com.lxseek.chat.ui.chat.bottombar.PrivateAttachmentCopyTest'
 
       - uses: actions/upload-artifact@v4
         if: failure()

@@ -72,8 +72,9 @@ internal fun AttachmentPreviewRow(
             val isVideo = attachment.type == "video"
             val isPdf = attachment.type == "pdf"
             val isFile = attachment.type == "file"
-            val isProcessing = uriStr in composer.processingStates
-            val progress = composer.processingStates[uriStr] ?: 0f
+            val processingProgress = composer.processingStates[attachmentProcessingKey(attachment)]
+            val isProcessing = processingProgress != null
+            val progress = processingProgress ?: 0f
             // Video extraction shows determinate progress; image/file copy is indeterminate
             val showIndeterminate = isProcessing && !isVideo
 
