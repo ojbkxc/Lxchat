@@ -64,22 +64,22 @@ internal fun ComposerTextInput(
             Text(
                 stringResource(R.string.ask_lxchat),
                 style = ChatType.input,
-                // 占位符更淡（alpha=0.5f）以降低视觉权重
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                // 保留角色色的对比度；不额外降透明度。
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
         enabled = true,
         lineLimits = TextFieldLineLimits.MultiLine(1, 6),
-        // 圆角背景 + surfaceVariant 容器色，内边距 horizontal 16dp vertical 12dp
+        // 输入与工具栏共用外层面板；这里不再绘制第二层底色。
         shape = LxDesign.shapeS,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         colors = TextFieldDefaults.colors(
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            disabledContainerColor = Color.Transparent,
             cursorColor = MaterialTheme.colorScheme.primary,
         ),
         textStyle = ChatType.input.copy(color = MaterialTheme.colorScheme.onSurface),

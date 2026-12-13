@@ -59,6 +59,8 @@ jobs:
           chmod +x ./gradlew
           ./gradlew testFdroidOnlineDebugUnitTest --console=plain \
             --tests 'com.lxseek.chat.membership.*' \
+            --tests 'com.lxseek.chat.util.SystemTtsQueueTest' \
+            --tests 'com.lxseek.chat.util.AttachmentSourceReaderTest' \
             --tests 'com.lxseek.chat.util.Update*' \
             --tests 'com.lxseek.chat.NotificationNavigationTest' \
             --tests 'com.lxseek.chat.SettingsOverlayHostTest' \

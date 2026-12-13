@@ -495,7 +495,12 @@
     <string name="tts_stop">停止</string>
     <string name="tts_playing">正在朗读…</string>
     <string name="tts_test">测试语音</string>
-    <string name="tts_test_desc">播放测试语句以验证语音功能</string>
+    <string name="tts_test_desc">用当前语速试听手机系统语音，不调用服务商。</string>
+    <string name="tts_system_screen_unavailable">此设备没有提供这个入口，请到安卓设置中打开「文字转语音」。</string>
+    <string name="tts_system_preview_error">系统朗读失败，请检查安卓设置中的语音和语音数据。</string>
+    <string name="tts_system_preview_playing">正在播放系统语音。</string>
+    <string name="tts_system_preview_sent">已将试听交给系统语音引擎。</string>
+    <string name="tts_system_preview_starting">正在启动系统语音引擎…</string>
     <string name="tts_test_run">测试</string>
     <string name="tts_system_settings">系统语音设置</string>
     <string name="tts_system_settings_desc">配置系统文本转语音引擎</string>

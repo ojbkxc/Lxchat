@@ -11,9 +11,11 @@ import android.media.PlaybackParams
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +41,6 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Connection details for provider-backed (network) TTS synthesis via the OpenAI-compatible
@@ -66,6 +68,7 @@ object TtsManager {
     private const val TAG = "TtsManager"
     private const val MAX_LOG = 300
     private const val WATCHDOG_TIMEOUT_MS = 30_000L
+    private const val SYSTEM_INIT_TIMEOUT_MS = 5_000L
     /** 单次网络 TTS 音频的播放时长上限：回调彻底丢失时兜底释放，防 isPlaying 永久卡 true。 */
     private const val NET_PLAYBACK_TIMEOUT_MS = 10 * 60_000L
     /** 引擎初始化期间缓冲的流式句子数上限：引擎持续失败时丢弃最旧条目，避免无限累积。 */
@@ -80,7 +83,13 @@ object TtsManager {
 
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var initialized = false
-    @Volatile private var initGeneration = 0
+    private val systemLock = Any()
+    private val systemQueue = SystemTtsQueue(MAX_PENDING_STREAM_UTTERANCES)
+    private var initGeneration = 0
+    private var initializing = false
+    private var initTimeout: Runnable? = null
+    private var originalVoice: Voice? = null
+    private var activeLanguage = "system"
     @Volatile private var enginesToTry: List<String?> = emptyList()
     @Volatile private var currentEngineIndex = 0
 
@@ -97,9 +106,6 @@ object TtsManager {
     private val _lastLanguageResult = MutableStateFlow("")
     val lastLanguageResult: StateFlow<String> = _lastLanguageResult.asStateFlow()
 
-    @Volatile private var pendingText: String? = null
-    @Volatile private var pendingLanguage: String = "system"
-    @Volatile private var pendingRate: Float = 1.0f
     @Volatile private var appContext: Context? = null
 
     /**
@@ -119,13 +125,6 @@ object TtsManager {
     private val streamChannel = Channel<String>(Channel.UNLIMITED)
     private var streamConsumerJob: Job? = null
     @Volatile private var streamRate = 1.0f
-    /** Utterances buffered while the system engine is still initializing. */
-    private val pendingStreamUtterances = ArrayDeque<Triple<String, String, Float>>()
-    /** Enqueued-but-not-yet-finished utterances; keeps isPlaying true across a queued stream. */
-    // P2-7：主线程 speak* 与 TTS 引擎 binder 线程的 onDone/onError 会并发增减该计数，
-    // 用 AtomicInteger 消除 ++/-- 的读-改-写竞态，避免计数漂移导致 isPlaying 卡死或提前归零。
-    private val activeUtterances = AtomicInteger(0)
-
     // ── 回声抑制（H2c）：记录最近提交播放的文本，供语音对话侧比对识别结果 ──
     private val recentSpokenLock = Any()
     private val recentSpoken = ArrayDeque<String>(RECENT_SPOKEN_HISTORY)
@@ -208,7 +207,7 @@ object TtsManager {
     }
 
     private fun log(level: String, msg: String) {
-        val ts = logTimeFormat.format(Date())
+        val ts = synchronized(logTimeFormat) { logTimeFormat.format(Date()) }
         val entry = "$ts $level/$TAG: $msg"
         if (level == "E") DebugLog.e(TAG, msg) else DebugLog.d(TAG, msg)
         when (level) {
@@ -244,18 +243,14 @@ object TtsManager {
 
     fun clearLog() { synchronized(logBuffer) { logBuffer.clear() } }
 
-    fun init(context: Context) {
-
-        if (tts != null && initialized) return
-        if (tts != null && !initialized) {
-            try { tts?.stop(); tts?.shutdown() } catch (e: Throwable) { log("W", "init: stop stale engine failed: ${e.message}") }
-            tts = null
-        }
+    fun init(context: Context) = synchronized(systemLock) {
+        if (initialized || initializing) return@synchronized
+        initializing = true
         val appCtx = context.applicationContext
         this.appContext = appCtx
         _lastInitStatus.value = "PENDING"
         val pm = appCtx.packageManager
-        val ttsIntent = Intent("android.speech.tts.TTS_SERVICE")
+        val ttsIntent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
         val resolvedEngines = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.queryIntentServices(ttsIntent, PackageManager.ResolveInfoFlags.of(0))
@@ -353,126 +348,141 @@ object TtsManager {
         false
     }
 
+    // All initialization transitions use systemLock. A constructor can call OnInitListener
+    // before it returns; posting the result ensures tts is assigned before it is inspected.
     private fun tryNextEngine(ctx: Context) {
         if (currentEngineIndex >= enginesToTry.size) {
             log("E", "All engines exhausted")
             _lastInitStatus.value = "FAILED:all_exhausted"
-            initialized = false; _isAvailable.value = false
-            // 所有引擎都初始化失败：缓冲的流式句子永远等不到 flush，清空避免无限累积。
-            synchronized(streamLock) {
-                if (pendingStreamUtterances.isNotEmpty()) {
-                    log("W", "Dropping ${pendingStreamUtterances.size} buffered stream utterances (no engine)")
-                    pendingStreamUtterances.clear()
-                }
-            }
+            _lastSpeakResult.value = "ERROR:no_engine"
+            initializing = false
+            initialized = false
+            _isAvailable.value = false
+            systemQueue.clear()
             return
         }
         val engine = enginesToTry[currentEngineIndex]
         val generation = ++initGeneration
         val label = engine ?: "null(2-arg)"
         log("D", "Trying engine ${currentEngineIndex + 1}/${enginesToTry.size}: $label")
+        val listener = TextToSpeech.OnInitListener { status ->
+            mainHandler.post { onInitResult(generation, status, label, ctx) }
+        }
         tts = try {
-            if (engine == null) {
-                TextToSpeech(ctx) { status -> onInitResult(generation, status, label, ctx) }
-            } else {
-                TextToSpeech(ctx, { status -> onInitResult(generation, status, label, ctx) }, engine)
-            }
-        } catch (e: Throwable) {
-            log("E", "Constructor exception for $label: ${e.message}")
-            currentEngineIndex++
-            mainHandler.postDelayed({ tryNextEngine(ctx) }, 300)
+            if (engine == null) TextToSpeech(ctx, listener) else TextToSpeech(ctx, listener, engine)
+        } catch (e: Exception) {
+            log("E", "Constructor exception for $label: ${e.javaClass.simpleName}")
             null
         }
+        if (tts == null) {
+            skipFailedEngine(ctx)
+            return
+        }
+        val timeout = Runnable { onInitResult(generation, TextToSpeech.ERROR, label, ctx) }
+        initTimeout = timeout
+        mainHandler.postDelayed(timeout, SYSTEM_INIT_TIMEOUT_MS)
     }
 
-    fun reinit(context: Context) { shutdown(); init(context) }
+    private fun skipFailedEngine(ctx: Context) {
+        initTimeout?.let { mainHandler.removeCallbacks(it) }
+        initTimeout = null
+        val generation = ++initGeneration
+        tts?.let { runCatching { it.shutdown() } }
+        tts = null
+        currentEngineIndex++
+        mainHandler.postDelayed({
+            synchronized(systemLock) {
+                if (initializing && generation == initGeneration) tryNextEngine(ctx)
+            }
+        }, 300)
+    }
 
-    private fun onInitResult(generation: Int, status: Int, engineLabel: String, ctx: Context) {
-        if (generation != initGeneration) return
-        if (status == TextToSpeech.SUCCESS) {
-            initialized = true; _isAvailable.value = true
-            _lastInitStatus.value = "SUCCESS:$engineLabel"
-            log("D", "init SUCCESS with engine=$engineLabel, engines=${tts?.engines?.map { it.name }}")
-            // 用 ASSISTANT 走扬声器正常音量。此前 fed296a8 曾用 VOICE_COMMUNICATION 想让
-            // 系统 AEC 生效（2.5（避免语音对话时 VAD 把播报当用户说话），但会把所有普通 TTS
-            // 路由到通信流→听筒/小音量。语音对话模式的 AEC/VAD 避让应在该模式自身层面处理，
-            // 不污染全局 TTS 默认路由。
+    fun reinit(context: Context) = synchronized(systemLock) {
+        shutdown()
+        init(context)
+    }
+
+    private fun onInitResult(generation: Int, status: Int, engineLabel: String, ctx: Context) =
+        synchronized(systemLock) {
+            val engine = tts ?: return@synchronized
+            if (!initializing || generation != initGeneration) return@synchronized
+            initTimeout?.let { mainHandler.removeCallbacks(it) }
+            initTimeout = null
+            if (status != TextToSpeech.SUCCESS) {
+                log("E", "init FAILED for engine=$engineLabel status=$status")
+                skipFailedEngine(ctx)
+                return@synchronized
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    tts?.setAudioAttributes(
+                runCatching {
+                    engine.setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
-                } catch (e: Throwable) {
-                    log("W", "setAudioAttributes(ASSISTANT) rejected: ${e.message}")
                 }
             }
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    log("D", "onStart $utteranceId")
-                    _isPlaying.value = true
-                    // 每句开始都续期看门狗（M2）：覆盖"上一句 onDone 后下一句迟迟不开始"的场景。
-                    restartWatchdog()
-                }
-                override fun onDone(utteranceId: String?) {
-                    log("D", "onDone $utteranceId")
-                    onUtteranceFinished()
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    log("W", "onError $utteranceId")
-                    onUtteranceFinished()
-                }
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    log("E", "onError $utteranceId code=$errorCode")
-                    onUtteranceFinished()
-                }
-            })
-            pendingText?.let { text ->
-                pendingText = null
-                val lang = pendingLanguage; val rate = pendingRate
-                log("D", "flushing pendingText on main thread")
-                mainHandler.post { speakInternal(text, lang, rate) }
+            val listening = runCatching { engine.setOnUtteranceProgressListener(utteranceListener(generation)) }
+                .getOrDefault(TextToSpeech.ERROR)
+            if (listening != TextToSpeech.SUCCESS) {
+                log("E", "Unable to register progress listener for $engineLabel")
+                skipFailedEngine(ctx)
+                return@synchronized
             }
-            // Flush any sentences that arrived while the engine was still initializing.
-            synchronized(streamLock) {
-                if (pendingStreamUtterances.isNotEmpty()) {
-                    val buffered = pendingStreamUtterances.toList()
-                    pendingStreamUtterances.clear()
-                    log("D", "flushing ${buffered.size} buffered stream utterances")
-                    mainHandler.post {
-                        buffered.forEach { (text, lang, rate) ->
-                            speakInternal(text, lang, rate, queueAdd = true)
-                        }
+            originalVoice = runCatching { engine.voice }.getOrNull()
+            _lastLanguageResult.value = "system:engine_default"
+            activeLanguage = "system"
+            initializing = false
+            initialized = true
+            _isAvailable.value = true
+            _lastInitStatus.value = "SUCCESS:$engineLabel"
+            for ((request, append) in systemQueue.drain()) {
+                speakInternal(request, append)
+            }
+        }
+
+    private fun utteranceListener(generation: Int) = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {
+            mainHandler.post {
+                synchronized(systemLock) {
+                    if (generation == initGeneration && systemQueue.start(utteranceId, SystemClock.elapsedRealtime())) {
+                        restartWatchdog()
                     }
                 }
             }
-        } else {
-            log("E", "init FAILED for engine=$engineLabel status=$status")
-            try { tts?.shutdown() } catch (e: Throwable) { log("W", "shutdown failed engine after init failure: ${e.message}") }
-            tts = null
-            currentEngineIndex++
-            mainHandler.postDelayed({ tryNextEngine(ctx) }, 300)
+        }
+        override fun onDone(utteranceId: String?) = finish(utteranceId)
+        override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId)
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) = finish(utteranceId, TextToSpeech.ERROR)
+        override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId, errorCode)
+
+        private fun finish(id: String?, error: Int? = null) {
+            mainHandler.post {
+                synchronized(systemLock) {
+                    if (generation == initGeneration && systemQueue.finish(id)) {
+                        if (error != null) {
+                            _lastSpeakResult.value = "ERROR:playback:$error"
+                            if (error == TextToSpeech.ERROR_NOT_INSTALLED_YET) _langMissingData.value = true
+                            log("W", "System TTS playback failed: $error")
+                        }
+                        updateSystemPlayback()
+                    }
+                }
+            }
         }
     }
 
     fun speak(text: String, language: String = "system", rate: Float = 1.0f): Boolean {
         if (text.isBlank()) { log("D", "speak: text is blank"); return false }
-        rememberSpoken(text)
-
         val config = networkTtsConfig?.invoke()
         if (config != null) {
+            rememberSpoken(text)
             return speakNetwork(text, rate, config)
         }
 
-        if (!initialized || tts == null) {
-            log("D", "speak: buffering (initialized=$initialized tts=${tts != null})")
-            pendingText = text; pendingLanguage = language; pendingRate = rate
-            return true
-        }
-        return speakInternal(text, language, rate)
+        return enqueueSystem(SystemTtsRequest(text, language, rate), append = false)
     }
 
     /**
@@ -483,29 +493,29 @@ object TtsManager {
     fun speakQueued(text: String, language: String = "system", rate: Float = 1.0f): Boolean {
         if (text.isBlank()) { log("D", "speakQueued: text is blank"); return false }
         val trimmed = text.trim()
-        rememberSpoken(trimmed)
         val config = networkTtsConfig?.invoke()
         if (config != null) {
+            rememberSpoken(trimmed)
             streamRate = rate
             ensureStreamConsumer()
             streamChannel.trySend(trimmed)
             _isPlaying.value = true
             return true
         }
-        if (!initialized || tts == null) {
-            appContext?.let { init(it) }
-            log("D", "speakQueued: buffering until engine init")
-            synchronized(streamLock) {
-                // 引擎迟迟初始化不了时丢弃最旧缓冲（L 项）：上限保护，避免无限累积。
-                if (pendingStreamUtterances.size >= MAX_PENDING_STREAM_UTTERANCES) {
-                    log("W", "pendingStreamUtterances overflow (${pendingStreamUtterances.size}); dropping oldest")
-                    pendingStreamUtterances.removeFirstOrNull()
-                }
-                pendingStreamUtterances.addLast(Triple(trimmed, language, rate))
-            }
-            return true
+        return enqueueSystem(SystemTtsRequest(trimmed, language, rate), append = true)
+    }
+
+    private fun enqueueSystem(request: SystemTtsRequest, append: Boolean): Boolean = synchronized(systemLock) {
+        if (initialized && tts != null) return@synchronized speakInternal(request, append)
+        val context = appContext ?: run {
+            _lastSpeakResult.value = "ERROR:no_engine"
+            return@synchronized false
         }
-        return speakInternal(trimmed, language, rate, queueAdd = true)
+        // Do not restart a failed engine scan for every automatic sentence.
+        if (!initializing && append && _lastInitStatus.value.startsWith("FAILED:")) return@synchronized false
+        systemQueue.buffer(request, append)
+        if (!initializing) init(context)
+        true
     }
 
     /** Single ordered consumer for provider-backed streaming chunks. */
@@ -539,37 +549,32 @@ object TtsManager {
         }
     }
 
-    /**
-     * M2 状态机核心：单句结束（完成/错误）只递减计数；计数归零才真正收尾
-     * （isPlaying 复位 + 释放焦点），队列中还有后续句子时看门狗继续续期。
-     */
-    private fun onUtteranceFinished() {
-        if (activeUtterances.decrementAndGet() <= 0) {
-            activeUtterances.set(0)
-            _isPlaying.value = false
+    private fun updateSystemPlayback() {
+        _isPlaying.value = systemQueue.active
+        if (systemQueue.active) {
+            restartWatchdog()
+        } else {
             watchdogJob?.cancel()
             watchdogJob = null
             abandonPlaybackFocus()
-        } else {
-            // 还有排队中的句子：续期看门狗等下一句的 onStart。
-            restartWatchdog()
         }
     }
 
-    /**
-     * 看门狗（M2）：每次播放活动（入队/单句开始/单句结束但队列未空）都续期。
-     * 旧实现里"任意 onDone 都取消看门狗"，导致最后一句的 onDone 丢失时
-     * isPlaying 永久卡 true；现在只有计数归零或显式 stop 才收掉看门狗。
-     */
     private fun restartWatchdog() {
         watchdogJob?.cancel()
+        val timeout = systemQueue.nextTimeoutMs(SystemClock.elapsedRealtime(), WATCHDOG_TIMEOUT_MS)
         watchdogJob = watchdogScope.launch {
-            delay(WATCHDOG_TIMEOUT_MS)
-            if (_isPlaying.value) {
-                log("E", "Watchdog timeout (${WATCHDOG_TIMEOUT_MS}ms) — forcing isPlaying=false")
-                activeUtterances.set(0)
-                _isPlaying.value = false
-                abandonPlaybackFocus()
+            delay(timeout)
+            synchronized(systemLock) {
+                if (!isActive || !systemQueue.active) return@synchronized
+                val speaking = runCatching { tts?.isSpeaking == true }.getOrDefault(false)
+                if (speaking && systemQueue.recoverMissingStart(SystemClock.elapsedRealtime())) {
+                    restartWatchdog()
+                } else {
+                    log("E", "System TTS watchdog timed out")
+                    _lastSpeakResult.value = "ERROR:timeout"
+                    stopSystemPlayback()
+                }
             }
         }
     }
@@ -720,33 +725,66 @@ object TtsManager {
         return if (base.endsWith(NET_SPEECH_PATH)) base else "$base$NET_SPEECH_PATH"
     }
 
-    private fun speakInternal(text: String, language: String, rate: Float, queueAdd: Boolean = false): Boolean {
-        val engine = tts ?: run { log("E", "speakInternal: engine is null"); _lastSpeakResult.value = "ERROR:no_engine"; return false }
-        val locale = when (language) { "en" -> Locale.US; "zh" -> Locale.SIMPLIFIED_CHINESE; else -> Locale.getDefault() }
-        val langResult = engine.setLanguage(locale)
-        val langResultStr = langResultToString(langResult)
-        log("D", "setLanguage($locale)=$langResultStr lang=$language")
-        _lastLanguageResult.value = "$language:$langResultStr"
-        _langMissingData.value = (langResult == TextToSpeech.LANG_MISSING_DATA)
-        if (langResult == TextToSpeech.LANG_NOT_SUPPORTED || langResult == TextToSpeech.LANG_MISSING_DATA) {
-            val fb = engine.setLanguage(Locale.getDefault())
-            log("D", "fallback setLanguage(default)=${langResultToString(fb)}")
-            if (fb == TextToSpeech.LANG_MISSING_DATA) _langMissingData.value = true
-            if (fb == TextToSpeech.LANG_NOT_SUPPORTED || fb == TextToSpeech.LANG_MISSING_DATA) engine.setLanguage(Locale.US)
+    private fun speakInternal(request: SystemTtsRequest, append: Boolean): Boolean {
+        val engine = tts ?: return false
+        val wasActive = systemQueue.active
+        if (!append) {
+            systemQueue.clear()
+            runCatching { engine.stop() }
         }
-        engine.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
-        val queueMode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        requestPlaybackFocus()
-        val speakResult = engine.speak(text, queueMode, null, UUID.randomUUID().toString())
-        val speakStr = if (speakResult == TextToSpeech.SUCCESS) "SUCCESS" else "ERROR:$speakResult"
-        log("D", "speak result=$speakStr queue=$queueMode textLen=${text.length} text='${text.take(80)}'")
-        _lastSpeakResult.value = speakStr
-        if (speakResult != TextToSpeech.SUCCESS) { _isPlaying.value = false; return false }
-        // Count at enqueue time so isPlaying stays true across a queued sentence stream;
-        // QUEUE_FLUSH replaces everything, so reset the count instead of accumulating.
-        if (queueAdd) activeUtterances.incrementAndGet() else activeUtterances.set(1)
-        _isPlaying.value = true
-        restartWatchdog()
+        if (!setSystemLanguage(engine, request.language)) {
+            updateSystemPlayback()
+            return false
+        }
+        val rate = request.rate.takeIf { it.isFinite() }?.coerceIn(0.5f, 2f) ?: 1f
+        if (runCatching { engine.setSpeechRate(rate) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
+            _lastSpeakResult.value = "ERROR:speech_rate"
+            updateSystemPlayback()
+            return false
+        }
+        if (!wasActive) runCatching { requestPlaybackFocus() }
+        val chunks = splitSystemTtsText(request.text, TextToSpeech.getMaxSpeechInputLength())
+            .filterNot(String::isBlank)
+        for ((index, text) in chunks.withIndex()) {
+            val add = append || index > 0
+            val mode = if (add) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+            val id = UUID.randomUUID().toString()
+            // The queue grace covers missing onStart. Once started, a long text at low speed
+            // needs much more time than a short streaming sentence.
+            val playbackTimeout = WATCHDOG_TIMEOUT_MS + (text.length * 250L / rate).toLong()
+            systemQueue.enqueue(id, append = add, playbackTimeoutMs = playbackTimeout)
+            val result = runCatching { engine.speak(text, mode, null, id) }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) {
+                systemQueue.finish(id)
+                _lastSpeakResult.value = "ERROR:enqueue:$result"
+                updateSystemPlayback()
+                return index > 0
+            }
+            rememberSpoken(text)
+        }
+        _lastSpeakResult.value = "SUCCESS"
+        updateSystemPlayback()
+        return true
+    }
+
+    private fun setSystemLanguage(engine: TextToSpeech, language: String): Boolean {
+        if (language == activeLanguage) return true
+        val locale = when (language) {
+            "en" -> Locale.US
+            "zh" -> Locale.SIMPLIFIED_CHINESE
+            else -> originalVoice?.locale ?: Locale.getDefault()
+        }
+        val result = runCatching {
+            val voice = originalVoice
+            if (language == "system" && voice != null) engine.setVoice(voice) else engine.setLanguage(locale)
+        }.getOrDefault(TextToSpeech.ERROR)
+        _lastLanguageResult.value = "$language:${langResultToString(result)}"
+        _langMissingData.value = result == TextToSpeech.LANG_MISSING_DATA
+        if (result < 0) {
+            _lastSpeakResult.value = "ERROR:language:${langResultToString(result)}"
+            return false
+        }
+        activeLanguage = language
         return true
     }
 
@@ -759,26 +797,34 @@ object TtsManager {
         else -> "UNKNOWN:$result"
     }
 
-    fun stop() {
-        watchdogJob?.cancel(); watchdogJob = null; tts?.stop()
-        netPlayer?.let { runCatching { it.stop() }; runCatching { it.release() } }; netPlayer = null
-        // Drop chunks still waiting in the streaming queue and zero the counter, so a Stop
-        // mid-stream doesn't leave stale utterances playing or isPlaying stuck true.
-        while (streamChannel.tryReceive().isSuccess) { /* drain */ }
-        activeUtterances.set(0)
-        _isPlaying.value = false
-        abandonPlaybackFocus()
+    private fun stopSystemPlayback() {
+        systemQueue.clear()
+        runCatching { tts?.stop() }
+        updateSystemPlayback()
     }
-    fun shutdown() {
-        initGeneration++; watchdogJob?.cancel(); watchdogJob = null; tts?.stop(); tts?.shutdown(); tts = null
+
+    fun stop() = synchronized(systemLock) {
+        stopSystemPlayback()
         netPlayer?.let { runCatching { it.stop() }; runCatching { it.release() } }; netPlayer = null
-        initialized = false; _isAvailable.value = false; _isPlaying.value = false; _langMissingData.value = false
-        _lastInitStatus.value = "IDLE"; _lastSpeakResult.value = ""; _lastLanguageResult.value = ""
-        pendingText = null
         while (streamChannel.tryReceive().isSuccess) { /* drain */ }
-        synchronized(streamLock) { pendingStreamUtterances.clear() }
-        activeUtterances.set(0)
-        abandonPlaybackFocus()
+    }
+
+    fun shutdown() = synchronized(systemLock) {
+        initGeneration++
+        initTimeout?.let { mainHandler.removeCallbacks(it) }
+        initTimeout = null
+        initializing = false
+        stop()
+        runCatching { tts?.shutdown() }
+        tts = null
+        originalVoice = null
+        activeLanguage = "system"
+        initialized = false
+        _isAvailable.value = false
+        _langMissingData.value = false
+        _lastInitStatus.value = "IDLE"
+        _lastSpeakResult.value = ""
+        _lastLanguageResult.value = ""
     }
 
     fun getDiagnosticInfo(): TtsDiagnosticInfo {
@@ -792,7 +838,17 @@ object TtsManager {
         )
     }
 
-    fun testSpeak(): Boolean = speak("Hello, this is a TTS test. 你好，这是语音测试。", "system", 1.0f)
+    /** Settings preview always exercises Android's local engine, never a provider API. */
+    fun testSystemSpeak(language: String, rate: Float): Boolean = synchronized(systemLock) {
+        stop()
+        _lastSpeakResult.value = ""
+        val phrase = when (language) {
+            "en" -> "Hello, this is a text-to-speech test."
+            "zh" -> "你好，这是语音测试。"
+            else -> "Hello. 你好，这是语音测试。"
+        }
+        enqueueSystem(SystemTtsRequest(phrase, language, rate), append = false)
+    }
     fun systemTtsSettingsIntent(): Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     fun installTtsDataIntent(): Intent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
     fun installGoogleTtsIntent(): Intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=com.google.android.tts"))

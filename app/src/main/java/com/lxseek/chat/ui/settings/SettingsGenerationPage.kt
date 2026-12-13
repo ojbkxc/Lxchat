@@ -1,5 +1,8 @@
 package com.lxseek.chat.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -78,8 +81,21 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
     val ttsSpeechRate by viewModel.settings.ttsSpeechRate.collectAsState()
     val ttsAvailable by TtsManager.isAvailable.collectAsState()
     val ttsLangMissingData by TtsManager.langMissingData.collectAsState()
-    val ttsDiagnostic = TtsManager.getDiagnosticInfo()
     val ttsContext = LocalContext.current
+    val ttsPlaying by TtsManager.isPlaying.collectAsState()
+    val ttsSpeakResult by TtsManager.lastSpeakResult.collectAsState()
+    var ttsPreviewRequested by remember { mutableStateOf(false) }
+    var ttsActionUnavailable by remember { mutableStateOf(false) }
+    fun openTtsAndroidScreen(intent: Intent) {
+        ttsActionUnavailable = try {
+            ttsContext.startActivity(intent)
+            false
+        } catch (_: ActivityNotFoundException) {
+            true
+        } catch (_: SecurityException) {
+            true
+        }
+    }
     val shareIncludeThinking by viewModel.settings.shareIncludeThinking.collectAsState()
     val shareIncludeTools by viewModel.settings.shareIncludeTools.collectAsState()
     val voiceConversationEnabled by viewModel.settings.voiceConversationEnabled.collectAsState()
@@ -399,7 +415,18 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
                         {
                             SettingsItem(
                                 headlineContent = { Text(stringResource(R.string.tts_test)) },
-                                supportingContent = { Text(stringResource(R.string.tts_test_desc)) },
+                                supportingContent = {
+                                    val status = when {
+                                        ttsActionUnavailable -> R.string.tts_system_screen_unavailable
+                                        !ttsPreviewRequested -> R.string.tts_test_desc
+                                        ttsSpeakResult.startsWith("ERROR:") && ttsLangMissingData -> R.string.tts_install_data_desc
+                                        ttsSpeakResult.startsWith("ERROR:") -> R.string.tts_system_preview_error
+                                        ttsPlaying -> R.string.tts_system_preview_playing
+                                        ttsSpeakResult == "SUCCESS" -> R.string.tts_system_preview_sent
+                                        else -> R.string.tts_system_preview_starting
+                                    }
+                                    Text(stringResource(status))
+                                },
                                 leadingContent = {
                                     Icon(
                                         Icons.Default.PlayArrow,
@@ -409,8 +436,10 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 },
                                 trailingContent = {
                                     TextButton(onClick = {
-                                        TtsManager.reinit(ttsContext)
-                                        TtsManager.testSpeak()
+                                        ttsActionUnavailable = false
+                                        ttsPreviewRequested = true
+                                        TtsManager.init(ttsContext)
+                                        TtsManager.testSystemSpeak(ttsLanguage, ttsSpeechRate)
                                     }) {
                                         Text(stringResource(R.string.tts_test_run))
                                     }
@@ -430,7 +459,7 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 },
                                 trailingContent = {
                                     TextButton(onClick = {
-                                        ttsContext.startActivity(TtsManager.systemTtsSettingsIntent())
+                                        openTtsAndroidScreen(TtsManager.systemTtsSettingsIntent())
                                     }) {
                                         Text(stringResource(R.string.tts_open))
                                     }
@@ -451,7 +480,7 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
                                     },
                                     trailingContent = {
                                         TextButton(onClick = {
-                                            ttsContext.startActivity(TtsManager.installTtsDataIntent())
+                                            openTtsAndroidScreen(TtsManager.installTtsDataIntent())
                                         }) {
                                             Text(stringResource(R.string.tts_install))
                                         }
@@ -460,7 +489,7 @@ fun SettingsGenerationPage(viewModel: ChatViewModel, onBack: () -> Unit) {
                             }
                         },
                         {
-                            if (!ttsDiagnostic.available) {
+                            if (!ttsAvailable) {
                                 SettingsItem(
                                     headlineContent = { Text(stringResource(R.string.tts_install_google_tts)) },
                                     supportingContent = { Text(stringResource(R.string.tts_install_google_tts_desc)) },

@@ -62,13 +62,13 @@
     <!-- MediaProjection foreground service type (API 34+). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
-    <!-- Allows a visibility-safe preflight before using the platform capture contract. -->
+    <!-- Package visibility for platform camera and Android text-to-speech engines. -->
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
         <intent>
-            <action android:name="android.speech.tts.TTS_SERVICE" />
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <package android:name="com.xiaomi.mibrain.speech" />
         <package android:name="com.google.android.tts" />

@@ -312,7 +312,7 @@ class ChatViewModel(
         generationRegistry.detachUiCallbacks(generationCallbackOwner)
         dataControl.destroy()
         voiceConversation.dispose()
-        TtsManager.stop()
+        TtsManager.shutdown()
         networkMonitor.unregister()
     }
 

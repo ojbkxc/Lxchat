@@ -20,6 +20,7 @@ class MinimalColorSchemeTest {
         listOf(minimalLightColorScheme(), minimalDarkColorScheme()).forEach { colors ->
             assertTrue(contrast(colors.onSurface, colors.surface) >= 4.5f)
             assertTrue(contrast(colors.onSurfaceVariant, colors.surfaceVariant) >= 4.5f)
+            assertTrue(contrast(colors.onSurfaceVariant, colors.surfaceContainer) >= 4.5f)
             assertTrue(contrast(colors.onPrimary, colors.primary) >= 4.5f)
             assertTrue(contrast(colors.onError, colors.error) >= 4.5f)
         }

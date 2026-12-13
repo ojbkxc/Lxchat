@@ -5,6 +5,7 @@ import android.net.Uri
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.net.URI
 
 /**
@@ -48,7 +49,11 @@ object AttachmentSourceReader {
     ): String? {
         require(maxChars >= 0)
         return try {
-            open(source, uriOpener)?.bufferedReader()?.use { reader ->
+            open(source, uriOpener)?.use { input ->
+                if (maxChars == 0) return@use ""
+                val bytes = PushbackInputStream(input.buffered(), 3)
+                val charset = readBom(bytes)
+                val reader = bytes.bufferedReader(charset)
                 val result = StringBuilder(minOf(maxChars, 8_192))
                 val buffer = CharArray(minOf(maxChars.coerceAtLeast(1), 8_192))
                 while (result.length < maxChars) {
@@ -60,10 +65,35 @@ object AttachmentSourceReader {
                     if (read <= 0) break
                     result.append(buffer, 0, read)
                 }
+                // The budget is measured in UTF-16 units. A boundary within an emoji
+                // or another supplementary code point must not yield an unpaired surrogate.
+                if (result.length == maxChars && result.lastOrNull()?.isHighSurrogate() == true) {
+                    result.setLength(result.length - 1)
+                }
                 result.toString()
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Only a leading BOM selects a Unicode encoding. Plain attachments default to UTF-8. */
+    private fun readBom(stream: PushbackInputStream): java.nio.charset.Charset {
+        val prefix = ByteArray(3)
+        var size = 0
+        while (size < prefix.size) {
+            val next = stream.read()
+            if (next == -1) break
+            prefix[size++] = next.toByte()
+        }
+        fun byte(index: Int): Int = prefix[index].toInt() and 0xff
+        val (charset, consumed) = when {
+            size == 3 && byte(0) == 0xef && byte(1) == 0xbb && byte(2) == 0xbf -> Charsets.UTF_8 to 3
+            size >= 2 && byte(0) == 0xff && byte(1) == 0xfe -> Charsets.UTF_16LE to 2
+            size >= 2 && byte(0) == 0xfe && byte(1) == 0xff -> Charsets.UTF_16BE to 2
+            else -> Charsets.UTF_8 to 0
+        }
+        if (size > consumed) stream.unread(prefix, consumed, size - consumed)
+        return charset
     }
 }

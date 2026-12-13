@@ -425,7 +425,12 @@
     <string name="tts_stop">Stop</string>
     <string name="tts_playing">Reading aloud…</string>
     <string name="tts_test">Test TTS</string>
-    <string name="tts_test_desc">Play a test phrase to verify TTS works</string>
+    <string name="tts_test_desc">Test the phone’s system voice at the selected speed, without using the provider.</string>
+    <string name="tts_system_screen_unavailable">This system screen is unavailable. Open text-to-speech in Android Settings instead.</string>
+    <string name="tts_system_preview_error">System playback failed. Check the selected voice and speech data in Android Settings.</string>
+    <string name="tts_system_preview_playing">Playing the system voice preview.</string>
+    <string name="tts_system_preview_sent">Preview sent to the system voice.</string>
+    <string name="tts_system_preview_starting">Starting the system speech engine…</string>
     <string name="tts_test_run">Test</string>
     <string name="tts_system_settings">System TTS Settings</string>
     <string name="tts_system_settings_desc">Configure system text-to-speech engine</string>
