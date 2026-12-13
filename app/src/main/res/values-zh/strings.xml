@@ -3,6 +3,13 @@
     <string name="lxchat_responded">LxChat 已回复</string>
 
     <!-- Chat Bottom Bar -->
+    <string name="composer_add_tools">添加附件或工具</string>
+    <string name="composer_dictation">语音输入</string>
+    <string name="composer_current_model">当前模型：%1$s</string>
+    <string name="composer_context_warning">上下文已用 %1$d%%</string>
+    <string name="composer_stop_dictation">停止语音输入</string>
+    <string name="composer_stop_reply">停止回复</string>
+    <string name="composer_waiting_attachments">正在准备附件…</string>
     <string name="add_attachment">添加附件</string>
     <string name="camera">相机</string>
     <string name="photos">照片</string>

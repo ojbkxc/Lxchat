@@ -54,9 +54,8 @@ internal val CHAT_BOTTOM_BAR_OUTER_SHAPE = RoundedCornerShape(CHAT_BOTTOM_BAR_OU
  *
  * - [ComposerTextInput]      — text field + conversation variable insertion
  * - [ComposerAttachmentMenu] — camera / photos / videos / files picker
- * - [ComposerToolBar]        — model picker, context gauge, tools menu
- * - [ComposerVoiceButton]    — single-shot ASR trigger
- * - [ComposerSendButton]     — send / stop / voice-conversation FAB
+ * - [ComposerToolBar]        — add/tools menu and model picker
+ * - [ComposerSendButton]     — the primary send/stop action
  *
  * The container also hosts the modal bottom sheets (thinking control, OpenAI
  * service tier) and the dialog surfaces (internal camera capture, rejected
@@ -277,6 +276,17 @@ fun ChatBottomBar(
                     onSwitchConversation = onSwitchConversation,
                 )
 
+                val activeWebSearch = (showWebSearch && webSearchEnabled) || (
+                    com.lxseek.chat.model.ModelId.parse(selectedModel).providerName.equals("google", true) &&
+                        googleSearchEnabled
+                )
+                ComposerControlsStatusLine(
+                    composerControlsStatus(
+                        isModelValid, thinkingEnabled, activeWebSearch,
+                        contextEstimatedTokens, contextTokenBudget,
+                    ),
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -285,8 +295,8 @@ fun ChatBottomBar(
                         .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ComposerAttachmentMenu(
-                        onLaunchCamera = {
+                    val attachmentActions = ComposerAttachmentActions(
+                        launchCamera = {
                             activityLaunchScope.launch {
                                 val target = composer.createCameraCaptureTarget()
                                 if (target == null) {
@@ -306,22 +316,31 @@ fun ChatBottomBar(
                                 }
                             }
                         },
-                        onLaunchPhotos = {
+                        launchPhotos = {
                             photoLauncher.launch("image/*")
                         },
-                        onLaunchVideos = {
+                        launchVideos = {
                             videoLauncher.launch(
                                 androidx.activity.result.PickVisualMediaRequest(
                                     androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.VideoOnly,
                                 ),
                             )
                         },
-                        onLaunchFiles = {
+                        launchFiles = {
                             fileLauncher.launch("*/*")
+                        },
+                        startDictation = onSingleAsrToggle.takeIf {
+                            voiceConversationState == com.lxseek.chat.viewmodel.VoiceConversationController.State.IDLE &&
+                                !singleAsrRecording && !voiceConversationActive
+                        },
+                        startVoiceConversation = onVoiceConversationToggle.takeIf {
+                            voiceConversationEnabled && !voiceConversationActive && !singleAsrRecording &&
+                                !isSwitching && !isLoading && !isStopping && !isCompacting
                         },
                     )
 
                     ComposerToolBar(
+                        attachmentActions = attachmentActions,
                         modifier = Modifier.weight(1f),
                         enabledModels = enabledModels,
                         selectedModel = selectedModel,
@@ -363,11 +382,6 @@ fun ChatBottomBar(
                         onShowOpenAiServiceTierSheet = { showOpenAiServiceTierSheet = true },
                     )
 
-                    ComposerVoiceButton(
-                        singleAsrRecording = singleAsrRecording,
-                        onSingleAsrToggle = onSingleAsrToggle,
-                    )
-
                     ComposerSendButton(
                         textFieldState = textFieldState,
                         composer = composer,
@@ -376,8 +390,6 @@ fun ChatBottomBar(
                         isSwitching = isSwitching,
                         isStopping = isStopping,
                         isModelValid = isModelValid,
-                        voiceConversationState = voiceConversationState,
-                        voiceConversationEnabled = voiceConversationEnabled,
                         voiceConversationActive = voiceConversationActive,
                         singleAsrRecording = singleAsrRecording,
                         onSendMessage = onSendMessage,

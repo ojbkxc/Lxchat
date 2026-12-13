@@ -69,6 +69,7 @@ jobs:
             --tests 'com.lxseek.chat.viewmodel.StartupMaintenanceCoordinatorTest' \
             --tests 'com.lxseek.chat.ui.chat.ConversationSearchTest' \
             --tests 'com.lxseek.chat.ui.chat.search.DrawerSearch*Test' \
+            --tests 'com.lxseek.chat.ui.chat.bottombar.ComposerControlsStatusTest' \
             --tests 'com.lxseek.chat.ui.chat.bottombar.PrivateAttachmentCopyTest'
 
       - uses: actions/upload-artifact@v4

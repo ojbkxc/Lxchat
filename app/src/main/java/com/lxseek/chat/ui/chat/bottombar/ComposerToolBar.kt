@@ -8,13 +8,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
@@ -31,6 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
@@ -47,32 +49,13 @@ import com.lxseek.chat.ui.motion.MotionAwareCircularProgressIndicator as Circula
 import com.lxseek.chat.ui.theme.LxDesign
 import kotlinx.coroutines.delay
 
-/**
- * Composer toolbar hosting the model picker, context-budget indicator and the
- * advanced tools menu.
- *
- * The three menus share a single [activeMenu] slot so they are mutually
- * exclusive — opening the model picker closes the context popover, and vice
- * versa. Each menu carries its own dismiss-timestamp guard so a dismiss
- * followed by an immediate re-tap (within 200ms) is ignored, which is needed
- * because the anchors live inside a row that also captures touch events.
- *
- * - **Model menu**: searchable list of enabled models, grouped by provider.
- * - **Context menu**: circular token-budget gauge with compact-boundary hint.
- * - **Tools menu**: thinking, web search, code execution, OpenAI service tier,
- *   shell, compact — plus a shortcut back to the model picker.
- *
- * The thinking and OpenAI service tier panels open in modal bottom sheets
- * owned by [ChatBottomBar]; this composable only requests their display via
- * [onShowThinkingSheet] / [onShowOpenAiServiceTierSheet] so the sheet state
- * remains hoisted at the container level.
- *
- * Extracted from [ChatBottomBar] to keep the bottom-bar container free of the
- * ~420 lines of menu branching and tool-toggle wiring.
- */
+private enum class ComposerMenu { ADD, TOOLS, CONTEXT, MODEL }
+
+/** One shared menu slot keeps the + and model popups mutually exclusive. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComposerToolBar(
+    attachmentActions: ComposerAttachmentActions,
     enabledModels: Set<String>,
     selectedModel: String,
     modelAliases: Map<String, String>,
@@ -113,17 +96,16 @@ internal fun ComposerToolBar(
     onShowOpenAiServiceTierSheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activeMenu by remember { mutableStateOf<String?>(null) }
+    var activeMenu by remember { mutableStateOf<ComposerMenu?>(null) }
     var modelSearchQuery by rememberSaveable { mutableStateOf("") }
     var lastModelDismissTime by remember { mutableLongStateOf(0L) }
-    var lastContextDismissTime by remember { mutableLongStateOf(0L) }
-    var lastToolsDismissTime by remember { mutableLongStateOf(0L) }
+    var lastAddDismissTime by remember { mutableLongStateOf(0L) }
 
     val haptics = LocalLxChatHaptics.current
     val provider = com.lxseek.chat.model.ModelId.parse(selectedModel).providerName
 
     val currentModelLabel = when {
-        isModelValid -> modelAliases[selectedModel] ?: selectedModel
+        isModelValid -> modelAliases[selectedModel] ?: com.lxseek.chat.model.ModelId.parse(selectedModel).apiModelName
         enabledModels.isNotEmpty() -> stringResource(R.string.select_model)
         else -> stringResource(R.string.no_model_selected)
     }
@@ -134,19 +116,97 @@ internal fun ComposerToolBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        val isAddExpanded = activeMenu != null && activeMenu != ComposerMenu.MODEL
+        val closeAdd: () -> Unit = {
+            if (activeMenu != ComposerMenu.MODEL) {
+                activeMenu = null
+                lastAddDismissTime = System.currentTimeMillis()
+            }
+        }
+        ComposerAttachmentMenu(
+            expanded = isAddExpanded,
+            onToggle = {
+                if (isAddExpanded) closeAdd()
+                else if (System.currentTimeMillis() - lastAddDismissTime > 200) activeMenu = ComposerMenu.ADD
+            },
+            onDismiss = closeAdd,
+            content = {
+                when (activeMenu) {
+                    ComposerMenu.ADD -> ComposerAddActions(
+                        actions = attachmentActions, onClose = closeAdd,
+                        onOpenTools = { activeMenu = ComposerMenu.TOOLS },
+                    )
+                    ComposerMenu.TOOLS -> {
+                        ComposerMenuBack(onClick = { activeMenu = ComposerMenu.ADD })
+                        ComposerToolsActions(
+                            onOpenModelMenu = { activeMenu = ComposerMenu.MODEL },
+                            onOpenContext = { activeMenu = ComposerMenu.CONTEXT },
+                            thinkingEnabled = thinkingEnabled,
+                            thinkingLevel = thinkingLevel,
+                            thinkingBudgetEnabled = thinkingBudgetEnabled,
+                            thinkingBudgetTokens = thinkingBudgetTokens,
+                            openAiServiceTierAvailable = openAiServiceTierAvailable,
+                            openAiServiceTierEnabled = openAiServiceTierEnabled,
+                            openAiServiceTier = openAiServiceTier,
+                            webSearchEnabled = webSearchEnabled,
+                            shellEnabled = shellEnabled,
+                            codeExecutionEnabled = codeExecutionEnabled,
+                            googleSearchEnabled = googleSearchEnabled,
+                            showWebSearch = showWebSearch,
+                            showShell = showShell,
+                            canCompact = canCompact,
+                            isCompacting = isCompacting,
+                            isModelValid = isModelValid,
+                            provider = provider,
+                            currentModelLabel = currentModelLabel,
+                            onThinkingToggle = onThinkingToggle,
+                            onWebSearchToggle = onWebSearchToggle,
+                            onCodeExecutionToggle = onCodeExecutionToggle,
+                            onGoogleSearchToggle = onGoogleSearchToggle,
+                            onOpenAiServiceTierToggle = onOpenAiServiceTierToggle,
+                            onShellToggle = onShellToggle,
+                            onCompactClick = {
+                                activeMenu = null
+                                onCompactClick()
+                            },
+                            onAdvancedClick = {
+                                activeMenu = null
+                                onAdvancedClick()
+                            },
+                            onShowThinkingSheet = {
+                                activeMenu = null
+                                onShowThinkingSheet()
+                            },
+                            onShowOpenAiServiceTierSheet = {
+                                activeMenu = null
+                                onShowOpenAiServiceTierSheet()
+                            },
+                        )
+                    }
+                    ComposerMenu.CONTEXT -> {
+                        ComposerMenuBack(onClick = { activeMenu = ComposerMenu.TOOLS })
+                        ContextBudgetDetails(
+                            contextEstimatedTokens, contextLogicalMessageCount,
+                            contextTokenBudget, hasCompactBoundary,
+                        )
+                    }
+                    ComposerMenu.MODEL, null -> Unit
+                }
+            },
+        )
         ModelPickerMenu(
             modifier = Modifier.weight(1f, fill = false),
-            isActive = activeMenu == "model",
+            isActive = activeMenu == ComposerMenu.MODEL,
             onToggle = {
                 val now = System.currentTimeMillis()
-                if (activeMenu == "model") {
+                if (activeMenu == ComposerMenu.MODEL) {
                     activeMenu = null
                 } else if (now - lastModelDismissTime > 200) {
-                    activeMenu = "model"
+                    activeMenu = ComposerMenu.MODEL
                 }
             },
             onDismiss = {
-                if (activeMenu == "model") {
+                if (activeMenu == ComposerMenu.MODEL) {
                     activeMenu = null
                     lastModelDismissTime = System.currentTimeMillis()
                 }
@@ -162,92 +222,6 @@ internal fun ComposerToolBar(
                 onModelSelect(model)
                 activeMenu = null
                 lastModelDismissTime = 0L
-            },
-        )
-
-        ContextBudgetMenu(
-            isActive = activeMenu == "context",
-            onToggle = {
-                val now = System.currentTimeMillis()
-                if (activeMenu == "context") {
-                    activeMenu = null
-                } else if (now - lastContextDismissTime > 200) {
-                    activeMenu = "context"
-                }
-            },
-            onDismiss = {
-                if (activeMenu == "context") {
-                    activeMenu = null
-                    lastContextDismissTime = System.currentTimeMillis()
-                }
-            },
-            contextEstimatedTokens = contextEstimatedTokens,
-            contextLogicalMessageCount = contextLogicalMessageCount,
-            contextTokenBudget = contextTokenBudget,
-            hasCompactBoundary = hasCompactBoundary,
-        )
-
-        ToolsMenu(
-            isActive = activeMenu == "tools",
-            onToggle = {
-                val now = System.currentTimeMillis()
-                if (activeMenu == "tools") {
-                    activeMenu = null
-                } else if (now - lastToolsDismissTime > 200) {
-                    activeMenu = "tools"
-                }
-            },
-            onDismiss = {
-                if (activeMenu == "tools") {
-                    activeMenu = null
-                    lastToolsDismissTime = System.currentTimeMillis()
-                }
-            },
-
-            onOpenModelMenu = {
-                activeMenu = null
-                lastToolsDismissTime = System.currentTimeMillis()
-                activeMenu = "model"
-            },
-            thinkingEnabled = thinkingEnabled,
-            thinkingLevel = thinkingLevel,
-            thinkingBudgetEnabled = thinkingBudgetEnabled,
-            thinkingBudgetTokens = thinkingBudgetTokens,
-            openAiServiceTierAvailable = openAiServiceTierAvailable,
-            openAiServiceTierEnabled = openAiServiceTierEnabled,
-            openAiServiceTier = openAiServiceTier,
-            webSearchEnabled = webSearchEnabled,
-            shellEnabled = shellEnabled,
-            codeExecutionEnabled = codeExecutionEnabled,
-            googleSearchEnabled = googleSearchEnabled,
-            showWebSearch = showWebSearch,
-            showShell = showShell,
-            canCompact = canCompact,
-            isCompacting = isCompacting,
-            isModelValid = isModelValid,
-            provider = provider,
-            currentModelLabel = currentModelLabel,
-            onThinkingToggle = onThinkingToggle,
-            onWebSearchToggle = onWebSearchToggle,
-            onCodeExecutionToggle = onCodeExecutionToggle,
-            onGoogleSearchToggle = onGoogleSearchToggle,
-            onOpenAiServiceTierToggle = onOpenAiServiceTierToggle,
-            onShellToggle = onShellToggle,
-            onCompactClick = {
-                activeMenu = null
-                onCompactClick()
-            },
-            onAdvancedClick = {
-                activeMenu = null
-                onAdvancedClick()
-            },
-            onShowThinkingSheet = {
-                activeMenu = null
-                onShowThinkingSheet()
-            },
-            onShowOpenAiServiceTierSheet = {
-                activeMenu = null
-                onShowOpenAiServiceTierSheet()
             },
         )
     }
@@ -273,12 +247,19 @@ private fun ModelPickerMenu(
         expanded = isActive,
         onExpandedChange = { },
     ) {
+        val modelDescription = stringResource(R.string.composer_current_model, currentModelLabel)
         FilterChip(
             selected = isActive,
             onClick = onToggle,
-            label = { Text(currentModelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = {
+                Text(
+                    currentModelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            },
             modifier = Modifier
                 .widthIn(max = 180.dp)
+                .semantics { contentDescription = modelDescription }
                 .menuAnchor(
                     type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
                     enabled = true,
@@ -369,103 +350,64 @@ private fun ModelPickerMenu(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ContextBudgetMenu(
-    isActive: Boolean,
-    onToggle: () -> Unit,
-    onDismiss: () -> Unit,
+private fun ComposerMenuBack(onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.back)) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) },
+        onClick = onClick,
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun ContextBudgetDetails(
     contextEstimatedTokens: Int,
     contextLogicalMessageCount: Int,
     contextTokenBudget: Int,
     hasCompactBoundary: Boolean,
 ) {
-    ExposedDropdownMenuBox(
-        expanded = isActive,
-        onExpandedChange = { },
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(
-            onClick = onToggle,
-            modifier = Modifier
-                .size(40.dp)
-                .then(
-                    // 选中态：primaryContainer 圆形背景明确视觉反馈
-                    if (isActive) Modifier.background(
-                        MaterialTheme.colorScheme.primaryContainer, CircleShape
-                    ) else Modifier
-                )
-                .menuAnchor(
-                    type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
-                    enabled = true,
-                ),
-        ) {
-            CircularProgressIndicator(
-                progress = {
-                    if (contextTokenBudget <= 0) 0f else
-                        (contextEstimatedTokens.toFloat() / contextTokenBudget)
-                            .coerceIn(0f, 1f)
-                },
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.5.dp,
-                color = if (contextEstimatedTokens >= contextTokenBudget) {
-                    MaterialTheme.colorScheme.error
-                } else MaterialTheme.colorScheme.primary,
-            )
-        }
-        ExposedDropdownMenu(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            expanded = isActive,
-            onDismissRequest = onDismiss,
-            matchTextFieldWidth = false,
-            shape = LxDesign.shapeS,
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.context_title),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                CircularProgressIndicator(
-                    progress = {
-                        if (contextTokenBudget <= 0) 0f else
-                            (contextEstimatedTokens.toFloat() / contextTokenBudget)
-                                .coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier.size(36.dp).align(Alignment.CenterHorizontally),
-                    strokeWidth = 4.dp,
-                )
-                Text(
-                    text = stringResource(
-                        R.string.context_usage_messages,
-                        ContextBudget.compactLabel(contextEstimatedTokens),
-                        ContextBudget.compactLabel(contextTokenBudget),
-                        contextLogicalMessageCount,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = if (hasCompactBoundary) {
-                        stringResource(R.string.context_boundary_active)
-                    } else {
-                        stringResource(R.string.context_boundary_none)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.context_title),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        CircularProgressIndicator(
+            progress = {
+                if (contextTokenBudget <= 0) 0f else
+                    (contextEstimatedTokens.toFloat() / contextTokenBudget)
+                        .coerceIn(0f, 1f)
+            },
+            modifier = Modifier.size(36.dp).align(Alignment.CenterHorizontally),
+            strokeWidth = 4.dp,
+        )
+        Text(
+            text = stringResource(
+                R.string.context_usage_messages,
+                ContextBudget.compactLabel(contextEstimatedTokens),
+                ContextBudget.compactLabel(contextTokenBudget),
+                contextLogicalMessageCount,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            text = if (hasCompactBoundary) {
+                stringResource(R.string.context_boundary_active)
+            } else {
+                stringResource(R.string.context_boundary_none)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToolsMenu(
-    isActive: Boolean,
-    onToggle: () -> Unit,
-    onDismiss: () -> Unit,
-
+private fun ComposerToolsActions(
+    onOpenContext: () -> Unit,
     onOpenModelMenu: () -> Unit,
     thinkingEnabled: Boolean,
     thinkingLevel: String,
@@ -496,258 +438,227 @@ private fun ToolsMenu(
     onShowThinkingSheet: () -> Unit,
     onShowOpenAiServiceTierSheet: () -> Unit,
 ) {
-    ExposedDropdownMenuBox(
-        expanded = isActive,
-        onExpandedChange = { },
-    ) {
-        IconButton(
-            onClick = onToggle,
-            modifier = Modifier
-                .size(40.dp)
-                .then(
-                    // 选中态：primaryContainer 圆形背景明确视觉反馈
-                    if (isActive) Modifier.background(
-                        MaterialTheme.colorScheme.primaryContainer, CircleShape
-                    ) else Modifier
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(
+            text = stringResource(R.string.tools_group_common),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    DropdownMenuItem(
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(id = R.drawable.neurology_24),
+                    stringResource(R.string.thinking),
+                    modifier = Modifier.size(18.dp),
                 )
-                .menuAnchor(
-                    type = ExposedDropdownMenuAnchorType.PrimaryNotEditable,
-                    enabled = true,
-                ),
-        ) {
-            Icon(
-                Icons.Default.MoreVert,
-                stringResource(R.string.tools),
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(stringResource(R.string.thinking))
+                    Text(
+                        text = thinkingControlShortLabel(
+                            thinkingEnabled,
+                            thinkingLevel,
+                            thinkingBudgetEnabled,
+                            thinkingBudgetTokens,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        trailingIcon = {
+            Switch(
+                checked = thinkingEnabled,
+                onCheckedChange = onThinkingToggle,
+                modifier = Modifier.scale(0.7f),
             )
-        }
-
-        ExposedDropdownMenu(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            expanded = isActive,
-            onDismissRequest = onDismiss,
-            matchTextFieldWidth = false,
-            shape = LxDesign.shapeS,
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        },
+        onClick = onShowThinkingSheet,
+    )
+    if (showWebSearch) {
+        DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Language,
+                        stringResource(R.string.web_search),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.web_search))
+                }
+            },
+            trailingIcon = {
+                Switch(
+                    checked = webSearchEnabled,
+                    onCheckedChange = onWebSearchToggle,
+                    modifier = Modifier.scale(0.7f),
+                )
+            },
+            onClick = { onWebSearchToggle(!webSearchEnabled) },
+        )
+    }
+    DropdownMenuItem(
+        text = {
+            Column {
+                Text(stringResource(R.string.select_model))
                 Text(
-                    text = stringResource(R.string.tools_group_common),
-                    style = MaterialTheme.typography.labelMedium,
+                    text = currentModelLabel,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            DropdownMenuItem(
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            painterResource(id = R.drawable.neurology_24),
-                            stringResource(R.string.thinking),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(stringResource(R.string.thinking))
-                            Text(
-                                text = thinkingControlShortLabel(
-                                    thinkingEnabled,
-                                    thinkingLevel,
-                                    thinkingBudgetEnabled,
-                                    thinkingBudgetTokens,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
-                trailingIcon = {
-                    Switch(
-                        checked = thinkingEnabled,
-                        onCheckedChange = onThinkingToggle,
-                        modifier = Modifier.scale(0.7f),
-                    )
-                },
-                onClick = onShowThinkingSheet,
-            )
-            if (showWebSearch) {
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Language,
-                                stringResource(R.string.web_search),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.web_search))
-                        }
-                    },
-                    trailingIcon = {
-                        Switch(
-                            checked = webSearchEnabled,
-                            onCheckedChange = onWebSearchToggle,
-                            modifier = Modifier.scale(0.7f),
-                        )
-                    },
-                    onClick = { onWebSearchToggle(!webSearchEnabled) },
+        },
+        onClick = onOpenModelMenu,
+    )
+    HorizontalDivider()
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(
+            text = stringResource(R.string.tools_group_advanced),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    DropdownMenuItem(
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Tune,
+                    stringResource(R.string.advanced_settings),
+                    modifier = Modifier.size(18.dp),
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.advanced_settings))
             }
-            DropdownMenuItem(
-                text = {
+        },
+        onClick = onAdvancedClick,
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.context_title)) },
+        leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+        onClick = onOpenContext,
+    )
+    val isGemini = provider.equals("google", ignoreCase = true) && isModelValid
+    if (isGemini) {
+        DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Terminal,
+                        stringResource(R.string.code_execution),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.code_execution))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    ProviderBadge("Gemini")
+                }
+            },
+            trailingIcon = {
+                Switch(
+                    checked = codeExecutionEnabled,
+                    onCheckedChange = onCodeExecutionToggle,
+                    modifier = Modifier.scale(0.7f),
+                )
+            },
+            onClick = { onCodeExecutionToggle(!codeExecutionEnabled) },
+        )
+        DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Language,
+                        stringResource(R.string.google_search),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.google_search))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    ProviderBadge("Gemini")
+                }
+            },
+            trailingIcon = {
+                Switch(
+                    checked = googleSearchEnabled,
+                    onCheckedChange = onGoogleSearchToggle,
+                    modifier = Modifier.scale(0.7f),
+                )
+            },
+            onClick = { onGoogleSearchToggle(!googleSearchEnabled) },
+        )
+    }
+    if (openAiServiceTierAvailable && isModelValid) {
+        DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Speed,
+                        contentDescription = stringResource(R.string.openai_service_tier_title),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Column {
-                        Text(stringResource(R.string.select_model))
+                        Text(stringResource(R.string.openai_service_tier_title))
                         Text(
-                            text = currentModelLabel,
+                            text = openAiServiceTierShortLabel(
+                                openAiServiceTierEnabled,
+                                openAiServiceTier,
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                },
-                onClick = onOpenModelMenu,
-            )
-            HorizontalDivider()
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text(
-                    text = stringResource(R.string.tools_group_advanced),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                }
+            },
+            trailingIcon = {
+                Switch(
+                    checked = openAiServiceTierEnabled,
+                    onCheckedChange = onOpenAiServiceTierToggle,
+                    modifier = Modifier.scale(0.7f),
                 )
-            }
-            DropdownMenuItem(
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Tune,
-                            stringResource(R.string.advanced_settings),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.advanced_settings))
-                    }
-                },
-                onClick = onAdvancedClick,
-            )
-            val isGemini = provider.equals("google", ignoreCase = true) && isModelValid
-            if (isGemini) {
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Terminal,
-                                stringResource(R.string.code_execution),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.code_execution))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            ProviderBadge("Gemini")
-                        }
-                    },
-                    trailingIcon = {
-                        Switch(
-                            checked = codeExecutionEnabled,
-                            onCheckedChange = onCodeExecutionToggle,
-                            modifier = Modifier.scale(0.7f),
-                        )
-                    },
-                    onClick = { onCodeExecutionToggle(!codeExecutionEnabled) },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Language,
-                                stringResource(R.string.google_search),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.google_search))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            ProviderBadge("Gemini")
-                        }
-                    },
-                    trailingIcon = {
-                        Switch(
-                            checked = googleSearchEnabled,
-                            onCheckedChange = onGoogleSearchToggle,
-                            modifier = Modifier.scale(0.7f),
-                        )
-                    },
-                    onClick = { onGoogleSearchToggle(!googleSearchEnabled) },
-                )
-            }
-            if (openAiServiceTierAvailable && isModelValid) {
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Speed,
-                                contentDescription = stringResource(R.string.openai_service_tier_title),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(stringResource(R.string.openai_service_tier_title))
-                                Text(
-                                    text = openAiServiceTierShortLabel(
-                                        openAiServiceTierEnabled,
-                                        openAiServiceTier,
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    },
-                    trailingIcon = {
-                        Switch(
-                            checked = openAiServiceTierEnabled,
-                            onCheckedChange = onOpenAiServiceTierToggle,
-                            modifier = Modifier.scale(0.7f),
-                        )
-                    },
-                    onClick = onShowOpenAiServiceTierSheet,
-                )
-            }
-            if (showShell) {
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.Terminal,
-                                stringResource(R.string.shell_title),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.shell_title))
-                        }
-                    },
-                    trailingIcon = {
-                        Switch(
-                            checked = shellEnabled,
-                            onCheckedChange = onShellToggle,
-                            modifier = Modifier.scale(0.7f),
-                        )
-                    },
-                    onClick = { onShellToggle(!shellEnabled) },
-                )
-            }
-            DropdownMenuItem(
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Compress,
-                            stringResource(R.string.context_compact),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.context_compact))
-                    }
-                },
-                enabled = canCompact && !isCompacting,
-                onClick = onCompactClick,
-            )
-        }
+            },
+            onClick = onShowOpenAiServiceTierSheet,
+        )
     }
+    if (showShell) {
+        DropdownMenuItem(
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Terminal,
+                        stringResource(R.string.shell_title),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.shell_title))
+                }
+            },
+            trailingIcon = {
+                Switch(
+                    checked = shellEnabled,
+                    onCheckedChange = onShellToggle,
+                    modifier = Modifier.scale(0.7f),
+                )
+            },
+            onClick = { onShellToggle(!shellEnabled) },
+        )
+    }
+    DropdownMenuItem(
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Compress,
+                    stringResource(R.string.context_compact),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.context_compact))
+            }
+        },
+        enabled = canCompact && !isCompacting,
+        onClick = onCompactClick,
+    )
 }

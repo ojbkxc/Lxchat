@@ -3,6 +3,13 @@
     <string name="lxchat_responded">LxChat responded</string>
 
     <!-- Chat Bottom Bar -->
+    <string name="composer_add_tools">Add attachment or tools</string>
+    <string name="composer_dictation">Dictate a message</string>
+    <string name="composer_current_model">Current model: %1$s</string>
+    <string name="composer_context_warning">Context %1$d%% full</string>
+    <string name="composer_stop_dictation">Stop dictation</string>
+    <string name="composer_stop_reply">Stop reply</string>
+    <string name="composer_waiting_attachments">Preparing attachments…</string>
     <string name="add_attachment">Add Attachment</string>
     <string name="camera">Camera</string>
     <string name="photos">Photos</string>

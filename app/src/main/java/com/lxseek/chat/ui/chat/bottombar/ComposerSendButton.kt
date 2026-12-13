@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Stop
 import com.lxseek.chat.ui.motion.MotionAwareCircularProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -27,6 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.lxseek.chat.R
@@ -34,26 +36,11 @@ import com.lxseek.chat.model.SelectedAttachment
 import com.lxseek.chat.ui.common.LocalLxChatHaptics
 import com.lxseek.chat.ui.chat.message.COMPOSER_ICON_CROSSFADE_DURATION_MS
 import com.lxseek.chat.viewmodel.SendAcceptance
-import com.lxseek.chat.viewmodel.VoiceConversationController
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-private enum class ComposerActionIcon {
-    STOPPING,
-    PENDING,
-    STOP,
-    SEND,
-    IDLE,
-}
-
-/**
- * Unified composer action FAB (48dp circle). ChatGPT-style: when the composer is
- * empty the button is the waveform entry into the real-time voice conversation
- * (multi-turn); when there is text (or single ASR is recording via the mic button)
- * it becomes a send/stop button; while the LLM is generating or a voice
- * conversation is active it becomes a stop button.
- */
+/** The primary button stays in one place; voice starts from + and stops here. */
 @Composable
 internal fun ComposerSendButton(
     textFieldState: TextFieldState,
@@ -63,8 +50,6 @@ internal fun ComposerSendButton(
     isSwitching: Boolean,
     isStopping: Boolean = false,
     isModelValid: Boolean,
-    voiceConversationState: VoiceConversationController.State = VoiceConversationController.State.IDLE,
-    voiceConversationEnabled: Boolean = false,
     voiceConversationActive: Boolean = false,
     singleAsrRecording: Boolean = false,
     onSendMessage: suspend (
@@ -140,33 +125,38 @@ internal fun ComposerSendButton(
             }
         }
     }
-    val textIsEmpty = textFieldState.text.isBlank()
-    val attachmentsIsEmpty = composer.selectedAttachments.isEmpty()
-    val showStop = isLoading && !isStopping && textIsEmpty && attachmentsIsEmpty
-
-    // hasInput tracks only whether the composer has any user content; it does NOT depend on
-    // model validity or switching state. The FAB icon uses hasInput (after stop/ASR states) so
-    // the send arrow stays visible whenever there is text/attachments, even when no model is
-    // selected or a model switch is in progress. canSend below still gates the actual submit
-    // and the primary color highlight.
     val hasInput = textFieldState.text.isNotBlank() || composer.selectedAttachments.isNotEmpty()
     val canSend = hasInput && isModelValid && !isSwitching && !isStopping && !isCompacting && !isSubmitting
             && composer.selectedAttachments.none { it.localPath == null && (it.type == "image" || it.type == "file") }
-    val isBusy = isStopping || isCompacting || isSubmitting || composer.pendingSend
-    val isActionable = (isLoading || canSend || voiceConversationActive || singleAsrRecording || voiceConversationEnabled) && !isSwitching && !isBusy
-
-    val fabIcon = when {
-        isStopping || isCompacting || isSubmitting -> ComposerActionIcon.STOPPING
-        composer.pendingSend -> ComposerActionIcon.PENDING
-        showStop -> ComposerActionIcon.STOP
-        singleAsrRecording -> ComposerActionIcon.SEND
-        hasInput -> ComposerActionIcon.SEND
-        else -> ComposerActionIcon.IDLE
+    val fabIcon = composerActionIcon(
+        hasInput = hasInput,
+        generating = isLoading,
+        busy = isStopping || isCompacting || isSubmitting,
+        pending = composer.pendingSend,
+        voiceActive = voiceConversationActive,
+        dictationActive = singleAsrRecording,
+    )
+    val isActionable = when (fabIcon) {
+        ComposerActionIcon.STOP_VOICE, ComposerActionIcon.STOP_DICTATION -> true
+        ComposerActionIcon.STOP -> !isSwitching
+        // An invalid model still gets the existing "select a model" feedback.
+        ComposerActionIcon.SEND -> !isSwitching && (canSend || !isModelValid)
+        ComposerActionIcon.BUSY, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> false
     }
+    val actionDescription = stringResource(
+        when (fabIcon) {
+            ComposerActionIcon.STOP_VOICE -> R.string.voice_conversation_exit
+            ComposerActionIcon.STOP_DICTATION -> R.string.composer_stop_dictation
+            ComposerActionIcon.STOP -> R.string.composer_stop_reply
+            ComposerActionIcon.BUSY -> R.string.sending_ellipsis
+            ComposerActionIcon.PENDING -> R.string.composer_waiting_attachments
+            ComposerActionIcon.SEND, ComposerActionIcon.IDLE -> R.string.send
+        },
+    )
 
     val containerColor by animateColorAsState(
         targetValue = when (fabIcon) {
-            ComposerActionIcon.STOPPING, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> MaterialTheme.colorScheme.surfaceVariant
+            ComposerActionIcon.BUSY, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> MaterialTheme.colorScheme.surfaceVariant
             ComposerActionIcon.SEND -> if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
             else -> MaterialTheme.colorScheme.primary
         },
@@ -175,7 +165,7 @@ internal fun ComposerSendButton(
     )
     val contentColor by animateColorAsState(
         targetValue = when (fabIcon) {
-            ComposerActionIcon.STOPPING, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+            ComposerActionIcon.BUSY, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
             ComposerActionIcon.SEND -> if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             else -> MaterialTheme.colorScheme.onPrimary
         },
@@ -184,24 +174,16 @@ internal fun ComposerSendButton(
     )
     FloatingActionButton(
         onClick = {
-            if (isSwitching || isStopping) return@FloatingActionButton
+            if (!isActionable) return@FloatingActionButton
             when (fabIcon) {
-                ComposerActionIcon.STOPPING, ComposerActionIcon.PENDING -> {}
-                ComposerActionIcon.IDLE -> {
+                ComposerActionIcon.BUSY, ComposerActionIcon.PENDING, ComposerActionIcon.IDLE -> Unit
+                ComposerActionIcon.STOP_VOICE -> {
                     haptics.selection()
                     onVoiceConversationToggle()
                 }
+                ComposerActionIcon.STOP_DICTATION -> onStopSingleAsr()
                 ComposerActionIcon.STOP -> onStopGeneration()
                 ComposerActionIcon.SEND -> {
-                    if (singleAsrRecording) {
-                        onStopSingleAsr()
-                        return@FloatingActionButton
-                    }
-                    if (composer.pendingSend) {
-                        haptics.selection()
-                        composer.pendingSend = false
-                        return@FloatingActionButton
-                    }
                     // The send arrow is shown whenever there is input (even with no valid
                     // model selected). Prompt the user to pick a model instead of silently
                     // doing nothing. isSwitching is already handled by the early return above.
@@ -229,12 +211,16 @@ internal fun ComposerSendButton(
         },
         containerColor = containerColor,
         contentColor = contentColor,
-        // 圆形发送按钮：48dp 直径，禁用态（有输入但无法发送）叠加 alpha=0.38f 明确视觉区分
         modifier = Modifier
             .size(48.dp)
+            .semantics {
+                contentDescription = actionDescription
+                if (!isActionable) disabled()
+            }
             .then(
-                if (fabIcon == ComposerActionIcon.SEND && !canSend) Modifier.alpha(0.38f)
-                else Modifier
+                if (fabIcon == ComposerActionIcon.IDLE || (fabIcon == ComposerActionIcon.SEND && !canSend)) {
+                    Modifier.alpha(0.38f)
+                } else Modifier,
             ),
         shape = CircleShape,
         elevation = FloatingActionButtonDefaults.elevation(
@@ -253,29 +239,19 @@ internal fun ComposerSendButton(
             label = "composerActionIcon",
         ) { icon ->
             when (icon) {
-                ComposerActionIcon.STOPPING -> CircularProgressIndicator(
+                ComposerActionIcon.BUSY, ComposerActionIcon.PENDING -> CircularProgressIndicator(
                     modifier = Modifier.size(24.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                ComposerActionIcon.PENDING -> CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ComposerActionIcon.STOP -> Icon(
+                ComposerActionIcon.STOP, ComposerActionIcon.STOP_VOICE, ComposerActionIcon.STOP_DICTATION -> Icon(
                     Icons.Default.Stop,
-                    stringResource(R.string.action),
+                    contentDescription = null,
                     modifier = Modifier.size(24.dp),
                 )
-                ComposerActionIcon.SEND -> Icon(
+                ComposerActionIcon.SEND, ComposerActionIcon.IDLE -> Icon(
                     Icons.Default.ArrowUpward,
-                    stringResource(R.string.action),
-                    modifier = Modifier.size(24.dp),
-                )
-                ComposerActionIcon.IDLE -> Icon(
-                    Icons.Default.GraphicEq,
-                    stringResource(R.string.action),
+                    contentDescription = null,
                     modifier = Modifier.size(24.dp),
                 )
             }
