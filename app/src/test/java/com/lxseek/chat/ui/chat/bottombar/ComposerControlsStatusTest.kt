@@ -62,4 +62,20 @@ class ComposerControlsStatusTest {
         })
         assertEquals(2, attempted.size)
     }
+
+    @Test
+    fun stockPromptAppendsWithoutReplacingAnExistingDraft() {
+        val prompt = "Explain the attached chart"
+        val typed = "Look at volume first. "
+        assertEquals(prompt, stockDraftPromptSuffix(0, prompt))
+        assertEquals(typed + "\n\n" + prompt, typed + stockDraftPromptSuffix(typed.length, prompt))
+    }
+
+    @Test
+    fun stockRecipeChoicesHaveDistinctTaskAndLabelResources() {
+        val choices = StockScreenshotRecipe.entries
+        assertEquals(3, choices.size)
+        assertEquals(3, choices.map { it.title }.distinct().size)
+        assertEquals(3, choices.map { it.task }.distinct().size)
+    }
 }

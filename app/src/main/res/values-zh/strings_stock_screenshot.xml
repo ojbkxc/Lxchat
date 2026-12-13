@@ -7,4 +7,15 @@
     <string name="stock_screenshot_app_unavailable">未能打开支持的同花顺版本。已有的截图仍可从相册选择。</string>
     <string name="stock_screenshot_picker_unavailable">这台设备没有可用的图片选择器。</string>
     <string name="stock_screenshot_privacy">图片只加入草稿，不会自动发送。发送前请移除账号、持仓等隐私信息。点击发送后，图片可能交给你配置的模型或图片转录服务商处理。截图不是实时行情。</string>
+    <string name="stock_recipe_title">分析模板</string>
+    <string name="stock_recipe_pick_first">先添加截图，再选择并预览分析模板。</string>
+    <string name="stock_recipe_preview">草稿预览 · 不会自动发送</string>
+    <string name="stock_recipe_append">追加到草稿</string>
+    <string name="stock_recipe_chart">K 线与个股</string>
+    <string name="stock_recipe_holdings">持仓概览</string>
+    <string name="stock_recipe_compare">截图对比</string>
+    <string name="stock_recipe_guardrails">只根据已附截图回答。先说明可见来源、日期、时区和行情或报表周期；没显示就注明。截图不是实时行情。分开列出可见事实和解读；看不清的字段标为未知，不编造股票代码或数字，不调用联网或设备工具，不访问账户、不推荐或执行交易。</string>
+    <string name="stock_recipe_chart_task">逐张记录可识别的股票代码或名称、市场、价格单位和 K 线周期。只有画面确实展示时才列开盘价、最高价、最低价、收盘价、成交量和指标。说明可见走势，并指出截图不足以判断的地方。</string>
+    <string name="stock_recipe_holdings_task">汇总能看清的持仓、币种和金额。若画面明确列出，可说明权重或集中度，并区分数量、成本、市值和盈亏。不复述账号标识，不合并币种不明或不同币种的金额。</string>
+    <string name="stock_recipe_compare_task">按股票代码、市场、周期、截图显示时间和价格单位对比两张或多张截图。只比较口径一致的数值，指出口径差别和缺失信息。没有两张可比截图就说明还缺什么，不猜测。</string>
 </resources>

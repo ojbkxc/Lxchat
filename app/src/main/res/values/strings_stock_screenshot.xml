@@ -7,4 +7,15 @@
     <string name="stock_screenshot_app_unavailable">No supported Tonghuashun app could be opened. You can still choose a screenshot you already have.</string>
     <string name="stock_screenshot_picker_unavailable">No image picker is available on this device.</string>
     <string name="stock_screenshot_privacy">The image is attached to your draft, not sent automatically. Remove account or holdings information before sending. If you send it, your configured model or image transcription provider may receive it. A screenshot is not live market data.</string>
+    <string name="stock_recipe_title">Analysis prompts</string>
+    <string name="stock_recipe_pick_first">Attach a screenshot first, then choose a prompt to preview.</string>
+    <string name="stock_recipe_preview">Draft preview · not sent automatically</string>
+    <string name="stock_recipe_append">Append to draft</string>
+    <string name="stock_recipe_chart">Chart or individual stock</string>
+    <string name="stock_recipe_holdings">Holdings summary</string>
+    <string name="stock_recipe_compare">Compare screenshots</string>
+    <string name="stock_recipe_guardrails">Use only the attached screenshots. State the displayed source, date, time zone and quote or reporting period when visible; if not, say they are not shown. This is not live market data. Separate visible facts from interpretation. Mark unreadable fields as unknown; do not invent tickers or numbers, use network or device tools, access any account, or recommend or execute a trade.</string>
+    <string name="stock_recipe_chart_task">For each readable chart, identify the ticker or name, market, price unit and chart period. List open, high, low, close, volume and visible indicators only where shown. Describe the observed movement and flag what the chart cannot establish.</string>
+    <string name="stock_recipe_holdings_task">Summarize only readable holdings, currencies and amounts. If clearly visible, note weights or concentration and distinguish quantities, cost, market value and profit or loss. Do not include account identifiers or combine totals across unknown or different currencies.</string>
+    <string name="stock_recipe_compare_task">Compare two or more screenshots by ticker, market, period, displayed time and price unit. Compare figures only on matching bases; flag differences and unavailable data. If fewer than two comparable views are attached, state what is missing instead of guessing.</string>
 </resources>

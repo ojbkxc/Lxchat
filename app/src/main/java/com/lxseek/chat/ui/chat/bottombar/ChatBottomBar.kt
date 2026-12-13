@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import com.lxseek.chat.R
 import com.lxseek.chat.model.MessageReplyRef
@@ -483,7 +484,16 @@ fun ChatBottomBar(
 
     if (showStockScreenshotSheet) {
         StockScreenshotSheet(
+            hasImageAttachment = hasPendingImage,
             onDismiss = { showStockScreenshotSheet = false },
+            onAppendPrompt = { prompt ->
+                textFieldState.edit {
+                    val offset = length
+                    replace(offset, offset, stockDraftPromptSuffix(offset, prompt))
+                    selection = TextRange(length)
+                }
+                showStockScreenshotSheet = false
+            },
             onPickImage = {
                 try {
                     stockScreenshotLauncher.launch("image/*")

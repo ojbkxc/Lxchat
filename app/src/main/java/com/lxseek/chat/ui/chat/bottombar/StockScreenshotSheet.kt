@@ -42,8 +42,10 @@ internal fun openSupportedStockApp(open: (String) -> Boolean): Boolean =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StockScreenshotSheet(
+    hasImageAttachment: Boolean,
     onDismiss: () -> Unit,
     onPickImage: () -> Unit,
+    onAppendPrompt: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var unavailable by rememberSaveable { mutableStateOf(false) }
@@ -135,6 +137,10 @@ internal fun StockScreenshotSheet(
                 stringResource(R.string.stock_screenshot_privacy),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            StockScreenshotRecipes(
+                hasImageAttachment = hasImageAttachment,
+                onAppendPrompt = onAppendPrompt,
             )
         }
     }
