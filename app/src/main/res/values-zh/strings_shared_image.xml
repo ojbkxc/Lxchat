@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shared_image_importing">正在准备分享的图片</string>
+    <string name="shared_image_import_failed">无法添加这张图片。请尝试分享不超过 20 MB 的 PNG、JPEG 或 WebP。</string>
+    <string name="shared_image_added_to_draft">图片已加入草稿，尚未发送。</string>
+</resources>

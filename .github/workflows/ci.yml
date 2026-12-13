@@ -72,7 +72,8 @@ jobs:
             --tests 'com.lxseek.chat.ui.chat.bottombar.ComposerImageModelsTest' \
             --tests 'com.lxseek.chat.ui.chat.bottombar.ComposerControlsStatusTest' \
             --tests 'com.lxseek.chat.ui.chat.bottombar.PrivateAttachmentCopyTest' \
-            --tests 'com.lxseek.chat.stock.StockWatchlistTest'
+            --tests 'com.lxseek.chat.stock.StockWatchlistTest' \
+            --tests 'com.lxseek.chat.share.SharedRasterPolicyTest'
 
       - uses: actions/upload-artifact@v4
         if: failure()

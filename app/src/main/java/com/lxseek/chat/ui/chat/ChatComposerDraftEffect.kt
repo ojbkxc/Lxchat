@@ -1,10 +1,18 @@
 package com.lxseek.chat.ui.chat
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.lxseek.chat.MainActivity
+import com.lxseek.chat.R
 import com.lxseek.chat.model.SelectedAttachment
+import com.lxseek.chat.share.InboundImageBridge
+import com.lxseek.chat.share.canAttachSharedImage
 import com.lxseek.chat.ui.chat.bottombar.ChatComposerState
 import com.lxseek.chat.ui.chat.bottombar.PendingAttachmentRemoval
 import com.lxseek.chat.util.DebugLog
@@ -12,9 +20,14 @@ import com.lxseek.chat.viewmodel.ChatViewModel
 import com.lxseek.chat.viewmodel.LoadedComposerDraft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val DRAFT_TEXT_DEBOUNCE_MS = 300L
@@ -45,6 +58,8 @@ internal fun ComposerDraftLifecycleEffect(
     composer: ChatComposerState,
     textFieldState: TextFieldState,
 ) {
+    val activity = LocalActivity.current as? MainActivity
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     // One effect owns both loading and persistence for exactly one conversation. This prevents
     // the former pair of independent effects from cancelling a debounced tail write during a
     // fast switch. Attachment mutations bypass the text debounce; cancellation performs a final
@@ -56,6 +71,38 @@ internal fun ComposerDraftLifecycleEffect(
         // A reply quote armed in the previous conversation must not leak into the new one.
         composer.clearReply()
         val draftId = currentConversationId
+        suspend fun receiveSharedImage() {
+            val recipient = activity ?: return
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                combine(
+                    InboundImageBridge.receipts,
+                    recipient.pendingNotificationForSharedImage,
+                    viewModel.isSwitching,
+                    snapshotFlow { composer.pendingSend },
+                ) { receipt, notification, switching, pendingSend ->
+                    receipt?.takeIf {
+                        it.owner == recipient.sharedImageOwner && notification == null && !switching && !pendingSend
+                    }
+                }.filterNotNull().collect { receipt ->
+                    // Navigation clears its notification before the async target is bound.
+                    if (!canAttachSharedImage(
+                            draftId = draftId,
+                            selectedId = viewModel.currentConversationId.value,
+                            draftStillOwned = composer.isDraftOwner(draftId),
+                            pendingNavigation = recipient.pendingNotificationForSharedImage.value != null,
+                            switching = viewModel.isSwitching.value,
+                            pendingSend = composer.pendingSend,
+                        )
+                    ) {
+                        return@collect
+                    }
+                    val attachment = InboundImageBridge.claim(receipt.id, recipient.sharedImageOwner) ?: return@collect
+                    composer.selectedAttachments = composer.selectedAttachments + attachment
+                    viewModel.emitSnackbar(recipient.getString(R.string.shared_image_added_to_draft))
+                }
+            }
+        }
+
         if (draftId == null) {
             // New-chat screen: clear the composer so a draft from the previous conversation
             // doesn't carry over.
@@ -67,6 +114,7 @@ internal fun ComposerDraftLifecycleEffect(
             } finally {
                 viewModel.loadingDraft = false
             }
+            receiveSharedImage()
             return@LaunchedEffect
         }
 
@@ -134,20 +182,23 @@ internal fun ComposerDraftLifecycleEffect(
         }
 
         try {
-            snapshotFlow { captureDraft() }
-                .distinctUntilChanged()
-                .collectLatest { snapshot ->
-                    // Retain a conversation-owned copy before any debounce suspension. A new
-                    // LaunchedEffect may bind the shared composer while this one is cancelling.
-                    latestSnapshot = snapshot
-                    val delayMillis = composerDraftWriteDelayMillis(
-                        previousAttachments = persistedAttachments,
-                        nextAttachments = snapshot.attachments,
-                        hasPendingRemovals = snapshot.removals.isNotEmpty(),
-                    )
-                    if (delayMillis > 0L) delay(delayMillis)
-                    persistSnapshot(snapshot)
-                }
+            coroutineScope {
+                launch { receiveSharedImage() }
+                snapshotFlow { captureDraft() }
+                    .distinctUntilChanged()
+                    .collectLatest { snapshot ->
+                        // Retain a conversation-owned copy before any debounce suspension. A new
+                        // LaunchedEffect may bind the shared composer while this one is cancelling.
+                        latestSnapshot = snapshot
+                        val delayMillis = composerDraftWriteDelayMillis(
+                            previousAttachments = persistedAttachments,
+                            nextAttachments = snapshot.attachments,
+                            hasPendingRemovals = snapshot.removals.isNotEmpty(),
+                        )
+                        if (delayMillis > 0L) delay(delayMillis)
+                        persistSnapshot(snapshot)
+                    }
+            }
         } finally {
             // LaunchedEffect cancellation normally remains cancellable. The final snapshot must
             // outlive a navigation/recomposition cancellation so its conversation cannot retain

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shared_image_importing">Preparing shared image</string>
+    <string name="shared_image_import_failed">Couldn’t add this image. Try sharing a PNG, JPEG or WebP under 20 MB.</string>
+    <string name="shared_image_added_to_draft">Image added to the draft. It hasn’t been sent.</string>
+</resources>

@@ -92,10 +92,14 @@ import com.lxseek.chat.viewmodel.ChatViewModel
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import com.lxseek.chat.util.DebugLog
+import com.lxseek.chat.share.InboundImageBridge
 
 class MainActivity : ComponentActivity() {
 
     private val notificationConversationId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    internal val pendingNotificationForSharedImage: kotlinx.coroutines.flow.StateFlow<String?> get() = notificationConversationId
+    internal var sharedImageOwner = java.util.UUID.randomUUID().toString()
+        private set
 
     /** Yipay callback result surfaced to the UI (Snackbar). Reset to Idle after consumption. */
     private val yipayCallbackResult = kotlinx.coroutines.flow.MutableStateFlow<YipayCallbackResult>(YipayCallbackResult.Idle)
@@ -173,6 +177,7 @@ class MainActivity : ComponentActivity() {
         var startupReady = false
         splashScreen.setKeepOnScreenCondition { !startupReady }
         super.onCreate(savedInstanceState)
+        sharedImageOwner = savedInstanceState?.getString("shared-image-owner") ?: sharedImageOwner
         // §12.9 M1/M2：release 启动时做完整性/反调试自检。失败 → 付费门按免费。
         // 必须在 MembershipProvider.refresh() 之前写入，保证首帧判定一致。
         val integrityVerdict = SecurityIntegrity.evaluate(this)
@@ -392,11 +397,19 @@ class MainActivity : ComponentActivity() {
         AppForegroundTracker.setInForeground(false)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("shared-image-owner", sharedImageOwner)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        if (!intent.isImageShareWake()) setIntent(intent)
         handleNavigationIntent(intent)
     }
+
+    private fun Intent.isImageShareWake(): Boolean =
+        action == InboundImageBridge.WAKE_ACTION && data == null
 
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
@@ -411,6 +424,12 @@ class MainActivity : ComponentActivity() {
         // Yipay payment callback DeepLink: lxchat://yipay-callback?...
         if (data != null && data.scheme == "lxchat" && data.host == YIPAY_CALLBACK_HOST) {
             handleYipayCallback(data)
+            return
+        }
+
+        if (intent.isImageShareWake()) {
+            runCatching { intent.getStringExtra(InboundImageBridge.WAKE_RECEIPT) }
+                .getOrNull()?.let { InboundImageBridge.route(it, sharedImageOwner) }
             return
         }
 

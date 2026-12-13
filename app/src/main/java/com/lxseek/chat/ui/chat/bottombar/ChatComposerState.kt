@@ -139,7 +139,7 @@ class ChatComposerState(
         draftOwnerConversationId = conversationId
     }
 
-    fun isDraftOwner(conversationId: String): Boolean =
+    fun isDraftOwner(conversationId: String?): Boolean =
         draftOwnerConversationId == conversationId
 
     fun attachmentRemovalsFor(conversationId: String): List<PendingAttachmentRemoval> =
