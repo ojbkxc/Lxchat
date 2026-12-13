@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stock_screenshot_title">Stock screenshot</string>
+    <string name="stock_screenshot_steps">Open Tonghuashun, go to a public quote or chart, and take a screenshot using Android. Return here to choose that image. This shortcut does not access accounts or place trades.</string>
+    <string name="stock_screenshot_open_app">Open Tonghuashun</string>
+    <string name="stock_screenshot_pick_image">Choose screenshot</string>
+    <string name="stock_screenshot_app_unavailable">No supported Tonghuashun app could be opened. You can still choose a screenshot you already have.</string>
+    <string name="stock_screenshot_picker_unavailable">No image picker is available on this device.</string>
+    <string name="stock_screenshot_privacy">The image is attached to your draft, not sent automatically. Remove account or holdings information before sending. If you send it, your configured model or image transcription provider may receive it. A screenshot is not live market data.</string>
+</resources>

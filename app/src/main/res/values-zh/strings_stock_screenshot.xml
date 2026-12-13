@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stock_screenshot_title">股票截图</string>
+    <string name="stock_screenshot_steps">打开同花顺，进入公开行情或走势图，用手机系统截屏；然后返回这里选择图片。此入口不会登录、读取账户或下单。</string>
+    <string name="stock_screenshot_open_app">打开同花顺</string>
+    <string name="stock_screenshot_pick_image">选择截图</string>
+    <string name="stock_screenshot_app_unavailable">未能打开支持的同花顺版本。已有的截图仍可从相册选择。</string>
+    <string name="stock_screenshot_picker_unavailable">这台设备没有可用的图片选择器。</string>
+    <string name="stock_screenshot_privacy">图片只加入草稿，不会自动发送。发送前请移除账号、持仓等隐私信息。点击发送后，图片可能交给你配置的模型或图片转录服务商处理。截图不是实时行情。</string>
+</resources>

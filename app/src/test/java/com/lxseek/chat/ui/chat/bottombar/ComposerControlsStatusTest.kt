@@ -32,4 +32,34 @@ class ComposerControlsStatusTest {
         assertEquals(ComposerActionIcon.STOP_VOICE, composerActionIcon(true, true, false, false, true, false))
         assertEquals(ComposerActionIcon.STOP_DICTATION, composerActionIcon(false, false, false, false, false, true))
     }
+
+    @Test
+    fun standardEditionStopsTheSearch() {
+        val attempted = mutableListOf<String>()
+        assertTrue(openSupportedStockApp {
+            attempted.add(it)
+            true
+        })
+        assertEquals(listOf("com.hexin.plat.android"), attempted)
+    }
+
+    @Test
+    fun supremeEditionIsTheOnlyFallback() {
+        val attempted = mutableListOf<String>()
+        assertTrue(openSupportedStockApp {
+            attempted.add(it)
+            it == "com.hexin.plat.android.supremacy"
+        })
+        assertEquals(listOf("com.hexin.plat.android", "com.hexin.plat.android.supremacy"), attempted)
+    }
+
+    @Test
+    fun unavailableDoesNotAttemptMorePackages() {
+        val attempted = mutableListOf<String>()
+        assertFalse(openSupportedStockApp {
+            attempted.add(it)
+            false
+        })
+        assertEquals(2, attempted.size)
+    }
 }

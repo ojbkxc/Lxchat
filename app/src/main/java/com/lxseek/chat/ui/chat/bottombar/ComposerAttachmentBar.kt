@@ -27,6 +27,7 @@ internal class ComposerAttachmentActions(
     val launchPhotos: () -> Unit,
     val launchVideos: () -> Unit,
     val launchFiles: () -> Unit,
+    val openStockScreenshot: () -> Unit,
     val startDictation: (() -> Unit)?,
     val startVoiceConversation: (() -> Unit)?,
 )
@@ -146,6 +147,14 @@ internal fun ComposerAddActions(
         onClick = {
             onClose()
             actions.launchFiles()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.stock_screenshot_title)) },
+        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+        onClick = {
+            onClose()
+            actions.openStockScreenshot()
         },
     )
     if (actions.startDictation != null || actions.startVoiceConversation != null) HorizontalDivider()

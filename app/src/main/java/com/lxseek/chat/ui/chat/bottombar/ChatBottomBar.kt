@@ -1,5 +1,7 @@
 package com.lxseek.chat.ui.chat.bottombar
 
+import android.content.ActivityNotFoundException
+
 import com.lxseek.chat.ui.components.DialogWindowEdgeToEdge
 
 import androidx.compose.foundation.background
@@ -162,6 +164,7 @@ fun ChatBottomBar(
     var openImagePickerRequest by remember { mutableIntStateOf(0) }
 
     val context = LocalContext.current
+    var showStockScreenshotSheet by rememberSaveable { mutableStateOf(false) }
     var showThinkingSheet by rememberSaveable { mutableStateOf(false) }
     var showOpenAiServiceTierSheet by rememberSaveable { mutableStateOf(false) }
     val composerOcclusionColor = MaterialTheme.colorScheme.surfaceContainer
@@ -184,6 +187,9 @@ fun ChatBottomBar(
     val photoLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents(),
     ) { uris -> composer.onPickImages(uris) }
+    val stockScreenshotLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri -> uri?.let { composer.onPickImages(listOf(it)) } }
     val videoLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> composer.onPickVideos(uris) }
@@ -344,6 +350,7 @@ fun ChatBottomBar(
                         launchFiles = {
                             fileLauncher.launch("*/*")
                         },
+                        openStockScreenshot = { showStockScreenshotSheet = true },
                         startDictation = onSingleAsrToggle.takeIf {
                             voiceConversationState == com.lxseek.chat.viewmodel.VoiceConversationController.State.IDLE &&
                                 !singleAsrRecording && !voiceConversationActive
@@ -472,6 +479,20 @@ fun ChatBottomBar(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showStockScreenshotSheet) {
+        StockScreenshotSheet(
+            onDismiss = { showStockScreenshotSheet = false },
+            onPickImage = {
+                try {
+                    stockScreenshotLauncher.launch("image/*")
+                    showStockScreenshotSheet = false
+                } catch (_: ActivityNotFoundException) {
+                    onToast(context.getString(R.string.stock_screenshot_picker_unavailable))
+                }
+            },
+        )
     }
 
     internalCameraPath?.let { privatePath ->
