@@ -55,8 +55,9 @@ internal class StreamingTtsSpeaker(
                 continue
             }
             val c = rawText[i]
+            // 快照末尾的点可能属于小数、版本号或域名，等到下一字符或流结束再断句。
             val isEnder = c in SENTENCE_ENDERS ||
-                (c == '.' && (i + 1 >= rawText.length || rawText[i + 1] == ' '))
+                (c == '.' && rawText.getOrNull(i + 1)?.isWhitespace() == true)
             val isPause = c in PAUSE_MARKS
             if (isEnder || (isPause && i - spokenUpTo >= MIN_PAUSE_SEGMENT)) {
                 enqueue(rawText.substring(spokenUpTo, i + 1))

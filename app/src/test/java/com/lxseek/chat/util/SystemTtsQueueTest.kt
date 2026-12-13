@@ -8,6 +8,25 @@ import org.junit.Test
 
 class SystemTtsQueueTest {
     @Test
+    fun trailingPeriodWaitsForContextAcrossSnapshots() {
+        val segments = mutableListOf<String>()
+        val speaker = StreamingTtsSpeaker({ "system" }, { 1f }) { segment, _, _ ->
+            segments.add(segment)
+        }
+        val sentence = "版本 1.2.3 耗时 3.14 秒。"
+        speaker.onStreamText("reply", "版本 1.")
+        speaker.onStreamText("reply", "版本 1.2.")
+        speaker.onStreamText("reply", "版本 1.2.3 耗时 3.")
+        assertTrue(segments.isEmpty())
+        speaker.onStreamText("reply", sentence + "Done.")
+        speaker.onStreamText("reply", sentence + "Done. Next.")
+        assertEquals(listOf(sentence, "Done."), segments)
+        speaker.onStreamEnd("reply", sentence + "Done. Next.")
+        speaker.onStreamEnd("reply", sentence + "Done. Next.")
+        assertEquals(listOf(sentence, "Done.", " Next."), segments)
+    }
+
+    @Test
     fun cumulativeSnapshotsKeepFenceIntactUntilItCloses() {
         val segments = mutableListOf<String>()
         val speaker = StreamingTtsSpeaker({ "system" }, { 1f }) { segment, _, _ ->
