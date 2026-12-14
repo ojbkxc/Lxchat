@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -30,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import com.lxseek.chat.R
 import com.lxseek.chat.ui.chat.FileThumbnail
 import com.lxseek.chat.ui.chat.readFileContent
@@ -69,6 +69,7 @@ internal fun AttachmentPreviewRow(
         ) { index ->
             val attachment = composer.selectedAttachments[index]
             val uriStr = attachment.uri
+            val previewImageLabel = stringResource(R.string.draft_attachment_preview_image)
             val isVideo = attachment.type == "video"
             val isPdf = attachment.type == "pdf"
             val isFile = attachment.type == "file"
@@ -131,8 +132,10 @@ internal fun AttachmentPreviewRow(
                         }
                         else -> {
                             val mediaIndex = allMediaUrls.indexOf(uriStr).coerceAtLeast(0)
-                            Modifier.combinedClickable(
-                                onClick = { onAllMediaClick?.invoke(allMediaUrls, mediaIndex) },
+                            if (onAllMediaClick == null) Modifier else Modifier.combinedClickable(
+                                onClickLabel = previewImageLabel,
+                                role = Role.Button,
+                                onClick = { onAllMediaClick.invoke(allMediaUrls, mediaIndex) },
                                 onLongClick = { haptics.longPress() },
                                 hapticFeedbackEnabled = false,
                             )
@@ -186,7 +189,7 @@ internal fun AttachmentPreviewRow(
                         else -> {
                             coil.compose.AsyncImage(
                                 model = attachment.localPath ?: uriStr,
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.draft_attachment_image_number, index + 1),
                                 modifier = thumbModifier,
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop
                             )
@@ -226,14 +229,14 @@ internal fun AttachmentPreviewRow(
                         .size(18.dp)
                         .background(MaterialTheme.colorScheme.error, CircleShape)
                         .clip(CircleShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             composer.removeAttachmentAt(index)
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.remove),
+                        contentDescription = stringResource(R.string.draft_attachment_remove_number, index + 1),
                         tint = Color.White,
                         modifier = Modifier.size(10.dp)
                     )

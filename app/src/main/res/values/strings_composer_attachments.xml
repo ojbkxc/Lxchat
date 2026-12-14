@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="draft_attachment_image_number">Draft attachment %1$d: image</string>
+    <string name="draft_attachment_preview_image">Preview image</string>
+    <string name="draft_attachment_remove_number">Remove draft attachment %1$d</string>
+</resources>

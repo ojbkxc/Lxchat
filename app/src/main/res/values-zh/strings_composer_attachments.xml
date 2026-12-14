@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="draft_attachment_image_number">草稿附件第 %1$d 项：图片</string>
+    <string name="draft_attachment_preview_image">预览图片</string>
+    <string name="draft_attachment_remove_number">移除第 %1$d 项草稿附件</string>
+</resources>
